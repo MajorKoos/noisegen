@@ -1,0 +1,20 @@
+[package]
+name = "noisegen"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# systray: Tauri's standalone tray + menu, driven by tao's event loop
+tao = "0.37"
+tray-icon = "0.26"
+
+# audio output
+cpal = "0.18"
+
+# noise generators: white/pink/brown
+fundsp = "0.23"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

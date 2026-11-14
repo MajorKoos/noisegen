@@ -1356,6 +1356,7 @@ dependencies = [
  "fundsp",
  "tao",
  "tray-icon",
+ "windows",
 ]
 
 [[package]]

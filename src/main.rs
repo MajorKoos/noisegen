@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod startup;
+
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -85,6 +87,14 @@ fn main() {
         .iter()
         .map(|n| CheckMenuItem::with_id(*n, title_case(n), true, false, None))
         .collect();
+    let startup_state = startup::enabled();
+    let start_at_login = CheckMenuItem::with_id(
+        "start_at_login",
+        "Start with Windows",
+        startup_state.is_some(),
+        startup_state.unwrap_or(false),
+        None,
+    );
     let quit = MenuItem::with_id("quit", "Quit", true, None);
 
     menu.append(&off).unwrap();
@@ -93,6 +103,7 @@ fn main() {
         menu.append(c).unwrap();
     }
     menu.append(&PredefinedMenuItem::separator()).unwrap();
+    menu.append(&start_at_login).unwrap();
     menu.append(&quit).unwrap();
 
     let controls = Arc::new(Controls::default());
@@ -108,7 +119,7 @@ fn main() {
 
     let mut tray = match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_icon(icon())
+        .with_icon(icon(None))
         .with_tooltip("NoiseGen — Off")
         .build()
     {
@@ -131,6 +142,7 @@ fn main() {
         proxy,
         off: off.clone(),
         colours: colours.clone(),
+        start_at_login,
         current: None,
         quit_at: None,
         stop_at: None,
@@ -156,6 +168,7 @@ struct App {
     /// items the tray menu owns — the menu is never rebuilt, only re-checked.
     off: CheckMenuItem,
     colours: Vec<CheckMenuItem>,
+    start_at_login: CheckMenuItem,
     current: Option<usize>,
     quit_at: Option<Instant>,
     /// When an Off fade lands, drop the stream here (releases the device). §2, §5.
@@ -177,6 +190,15 @@ impl App {
     }
 
     fn on_menu(&mut self, id: &tray_icon::menu::MenuId, flow: &mut tao::event_loop::ControlFlow) {
+        if id == "start_at_login" {
+            if let Some(enabled) = startup::enabled() {
+                startup::set(!enabled);
+            }
+            let state = startup::enabled();
+            self.start_at_login.set_checked(state.unwrap_or(false));
+            self.start_at_login.set_enabled(state.is_some());
+            return;
+        }
         if id == "quit" {
             for i in 0..3 {
                 self.controls.set(i, 0.0, QUIT_MS as f32);
@@ -218,6 +240,7 @@ impl App {
         };
         if let Some(t) = &self.tray {
             let _ = t.set_tooltip(Some(&label));
+            let _ = t.set_icon(Some(icon(self.current)));
         }
         // Re-arm after the match: an Off click just set `stop_at`, and the loop computed
         // `flow` before that, so without this the wake-up for the stop never comes.
@@ -377,7 +400,14 @@ fn title_case(s: &str) -> String {
 }
 
 /// A flat filled disc — legible inside the Windows 11 overflow flyout.
-fn icon() -> Icon {
+fn icon(selected: Option<usize>) -> Icon {
+    let colour = match selected {
+        None => [140, 140, 140, 255],
+        Some(0) => [235, 235, 235, 255],
+        Some(1) => [209, 139, 168, 255],
+        Some(2) => [138, 106, 79, 255],
+        Some(_) => unreachable!(),
+    };
     const S: u32 = 32;
     let mut rgba = vec![0u8; (S * S * 4) as usize];
     let c = (S as f32 - 1.0) / 2.0;
@@ -388,7 +418,7 @@ fn icon() -> Icon {
             let dy = y as f32 - c;
             if dx * dx + dy * dy <= r * r {
                 let i = ((y * S + x) * 4) as usize;
-                rgba[i..i + 4].copy_from_slice(&[120, 180, 240, 255]);
+                rgba[i..i + 4].copy_from_slice(&colour);
             }
         }
     }
@@ -460,7 +490,11 @@ mod level_match {
                 "colour {i} measures {lufs:.2} LUFS, target {TARGET}"
             );
         }
-        assert!(high - low < 1.5, "spread {:.2} LU over {levels:?}", high - low);
+        assert!(
+            high - low < 1.5,
+            "spread {:.2} LU over {levels:?}",
+            high - low
+        );
     }
 
     #[test]

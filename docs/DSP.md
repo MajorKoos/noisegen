@@ -24,7 +24,7 @@ This is the missing middle between VISION §4 (recipe names) and VISION §9 (tol
 
 ## 2. Random source & determinism
 
-- One independent PRNG **per generator instance** (`rand_chacha::ChaCha12Rng` or `rand::rngs::SmallRng`). Never share one stream between layers — it would correlate the layers and is a debugging trap.
+- One independent PRNG **per generator instance**: `rand_chacha::ChaCha12Rng`, pinned. Not `SmallRng` — its backend is chosen by target features, so a §10.5 golden file rendered on one machine would not match another's. Never share one stream between layers — it would correlate the layers and is a debugging trap.
 - Seed: random per run in production; **fixed per test** in CI. Same seed ⇒ bit-identical buffer (golden file).
 - Colours use **uniform** white: `w = 2u − 1`, variance `1/3`. Gaussian is only needed where a distribution matters physically (crackle amplitudes), via Box–Muller.
 - "Uniform vs Gaussian" does not change the spectrum. Colour = spectrum, not histogram.
@@ -43,8 +43,11 @@ With `ω0 = 2π f0 / fs`, `α = sin ω0 / (2Q)`:
 | HPF | `(1+cos)/2` | `−(1+cos)` | `(1+cos)/2` | `1+α` | `−2cos` | `1−α` |
 | BPF (constant skirt gain) | `α` | `0` | `−α` | `1+α` | `−2cos` | `1−α` |
 | Peaking (boost/cut `A=10^(dB/20)`) | `1+αA` | `−2cos` | `1−αA` | `1+α` | `−2cos` | `1−α` |
+| Low-shelf (cut/boost `A=10^(dB/40)`, `S=1`) | `A[(A+1)−(A−1)cos+2√A·α]` | `2A[(A−1)−(A+1)cos]` | `A[(A+1)−(A−1)cos−2√A·α]` | `(A+1)+(A−1)cos+2√A·α` | `−2[(A−1)+(A+1)cos]` | `(A+1)+(A−1)cos−2√A·α` |
 
 Normalise by `a0`, use **Direct Form II Transposed**, store two state samples per instance. Always `0 < Q`, `f0 < fs/2` (clamp `f0 ≤ 0.45·fs`).
+
+**`Q` defaults to `0.707`** (Butterworth) for every LPF/HPF/Peaking/shelf stage unless the row below says otherwise. It is the flattest-passband choice, so it is the one that adds no colour the calibration table then has to undo. The droplet resonator is the sole exception — see §6.1.
 
 **Anti-pattern:** recomputing coefficients per sample. Coefficients are recomputed only when `fs` or a tone parameter changes, written into a double-buffered slot, and picked up at a block boundary.
 
@@ -155,11 +158,14 @@ Chain: `white → HPF → LPF → low-shelf → AM(pink) → + droplets`
 |---|---|---|---|
 | `hp_hz` | 400 | 200–800 | Removes the "washing machine" low end |
 | `lp_hz` | 7000 | 4k–10k | The "is it indoors or on glass" control |
+| `shelf_hz` | 200 | | Corner of the low-shelf below. The `hp_hz` slope alone is only 12 dB/oct, so the shelf is what actually stops the bed sounding like a washing machine. |
 | `shelf_db` | −3 | −8…+2 | Dullness vs hiss |
 | `am_depth_db` | 1.5 | 0–3 | Swell (§5) |
 | `drop_rate` | 45 /s | 0–120 | Mean Poisson arrival rate |
 | `drop_burst_p` | 0.15 | 0–0.4 | Probability an arrival is a cluster of 2–5 (a *Cox* process; plain Poisson still sounds metronomic to attentive ears) |
 | `drop_decay_ms` | 1…8 log-uniform | | Each droplet: 2–6 ms noise burst through a BPF at 1.5–6 kHz, exponential decay |
+| `drop_q` | 5 | | Droplet BPF Q. The §3.1 default of 0.707 is wrong here: a wide resonator turns a 2 ms burst into a whoosh, and a droplet must read as a *tick*. |
+| `drop_gain_db` | +6 over bed RMS | | Burst peak relative to the bed's RMS. Below +3 the droplets vanish into the hiss and the sound reads as rain-without-glass; above +9 it becomes a dripping tap. |
 
 The droplets are what makes it read as rain rather than hiss. Without them it is pink noise with a shelf, and users notice.
 
@@ -179,6 +185,8 @@ A pure tone stack sounds synthetic; a pure noise bed sounds like nothing. The ha
 
 ### 6.3 Presets are data, not code
 `Preset { name, layers: [Layer { generator, params, trim_db }] }` in one table. Preset layer counts: Deep Focus 2 (brown + pink, HPF'd), Light Focus 1, Rainy Window 2 (+faint brown rumble), Cabin 2 (brown rumble + filtered white hiss), Sleep 1, White 1, Grey 1. **Adding a V2 sound should normally be a new row, not a new generator** — that is the point of the recipe taxonomy in VISION §4.
+
+Light Focus's "gentler top end" (VISION §4) is one §3.1 LPF at `lp_hz = 6000`, `Q = 0.707`, after the pink generator. Not a shelf and not a second pole — the point is only to remove the pink hiss at the top without dulling it, and 6 kHz is where that hiss lives.
 
 ---
 

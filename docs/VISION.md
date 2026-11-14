@@ -92,10 +92,10 @@ tao event loop (main)        cpal callback thread
 Control flows one way (f32 in `AtomicU32`, `Ordering::Relaxed`). The callback never blocks and never picks the device.
 
 ### 4.3 Device lifecycle — the one real trap
-- **cpal ≥ 0.18 returns streams paused on every backend. `stream.play()` is mandatory.** Miss it and the app is silent forever — the likeliest "why no sound" bug here.
-- Recoverable failures arrive on the error callback as `ErrorKind::DeviceChanged` / `RealtimeDenied`. Recovery rebuilds the stream on the new default device and **fades back in over 1.5 s**, no dialog. `CallbackInfo::xrun()` — a sustained xrun storm also triggers a rebuild. Recovery is never in the callback.
+- **cpal ≥ 0.18 returns streams paused on every backend. `stream.play()` is mandatory.** Miss it and the app is silent forever — the likeliest "why no sound" bug here. (`UPGRADING.md` §7.)
+- The error callback fires for far more than dead streams. Route **only** `ErrorKind::DeviceNotAvailable` / `HostUnavailable` / `StreamInvalidated` to recovery — those mean the stream is dead. Everything else must be left alone: `DeviceChanged` means cpal *already* rerouted the live stream ("no rebuild is required"), and rebuilding it there is exactly what turns a route change into permanent silence. `Xrun` is one glitch, `RealtimeDenied` still plays, `DeviceBusy` means retry later — none is a teardown. 0.18's `OutputCallbackInfo` exposes only `timestamp()`; there is **no `xrun()`** — a glitch surfaces as `ErrorKind::Xrun` on this same callback. Recovery rebuilds on the new default device and **fades back in over 1.5 s**, no dialog, and is never in the callback itself.
 - No device at all: stay silent, keep the colour checked, retry every 5 s, tooltip says so. A balloon about someone's hardware isn't our news to break.
-- Quit: fade out → `stream.stop(Some(200 ms))` → drain → exit.
+- Quit / Off: ramp to 0, then **drop the `Stream`** — that, not a `stop()` call, releases the device (cpal 0.18 has no timed stop; `StreamTrait` is only `play`/`pause`). Draining the device's queued tail before exit is **not** implemented (M3).
 
 ---
 

@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,22 +27,25 @@ const QUIT_MS: u64 = 600;
 
 /// The only thing the UI thread hands the audio thread: a target amplitude (0..1) and
 /// how long to get there (ms) per slot. One-way, relaxed — the callback never blocks.
+/// Both live in ONE word so the pair is never torn: a separate target and duration can be
+/// read straddled, giving a new target with a stale 0 duration, which clamps to a 1 ms
+/// ramp — an assigned gain by any other name (§4's forbidden click).
 #[derive(Default)]
 struct Controls {
-    target: [AtomicU32; 3],
-    duration_ms: [AtomicU32; 3],
+    slots: [AtomicU64; 3],
 }
 
 impl Controls {
     fn set(&self, i: usize, target: f32, dur_ms: f32) {
-        self.target[i].store(target.to_bits(), Ordering::Relaxed);
-        self.duration_ms[i].store(dur_ms as u32, Ordering::Relaxed);
+        let packed = ((target.to_bits() as u64) << 32) | (dur_ms as u32 as u64);
+        self.slots[i].store(packed, Ordering::Relaxed);
     }
 
     fn read(&self, i: usize) -> (f32, f32) {
+        let packed = self.slots[i].load(Ordering::Relaxed);
         (
-            f32::from_bits(self.target[i].load(Ordering::Relaxed)),
-            self.duration_ms[i].load(Ordering::Relaxed) as f32,
+            f32::from_bits((packed >> 32) as u32),
+            (packed as u32) as f32,
         )
     }
 }
@@ -125,10 +128,12 @@ fn main() {
         controls,
         tray: tray.take(),
         stream,
+        proxy,
         off: off.clone(),
         colours: colours.clone(),
         current: None,
         quit_at: None,
+        stop_at: None,
     };
 
     event_loop.run(move |event, _target, flow| {
@@ -145,17 +150,27 @@ struct App {
     controls: Arc<Controls>,
     tray: Option<TrayIcon>,
     stream: Option<cpal::Stream>,
+    /// Needed to rebuild the stream when a colour is picked after Off released the device.
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     /// Menu handles. muda items are `Rc`-backed, so these drive the same native
     /// items the tray menu owns — the menu is never rebuilt, only re-checked.
     off: CheckMenuItem,
     colours: Vec<CheckMenuItem>,
     current: Option<usize>,
     quit_at: Option<Instant>,
+    /// When an Off fade lands, drop the stream here (releases the device). §2, §5.
+    stop_at: Option<Instant>,
 }
 
 impl App {
     fn wait(&self) -> tao::event_loop::ControlFlow {
-        match self.quit_at {
+        let next = match (self.quit_at, self.stop_at) {
+            (Some(q), Some(s)) => Some(q.min(s)),
+            (Some(q), None) => Some(q),
+            (None, Some(s)) => Some(s),
+            (None, None) => None,
+        };
+        match next {
             Some(t) => tao::event_loop::ControlFlow::WaitUntil(t),
             None => tao::event_loop::ControlFlow::Wait,
         }
@@ -175,7 +190,15 @@ impl App {
         let picked = COLOURS.iter().position(|c| id == *c);
         match (self.current, picked) {
             (Some(_), None) => self.fade_all_out(FADE_OUT_MS),
-            (None, Some(n)) => self.controls.set(n, 1.0, FADE_IN_MS),
+            (None, Some(n)) => {
+                // Picking after an Off means the device was released (§2: fade out,
+                // *then* stop). Re-open it before the fade-in target is armed.
+                if self.stream.is_none() {
+                    self.stream = build_stream(&self.controls, &self.proxy);
+                }
+                self.stop_at = None;
+                self.controls.set(n, 1.0, FADE_IN_MS);
+            }
             (Some(old), Some(new)) if old != new => {
                 // Equal-power crossfade: both slots ramp over the same window, and the
                 // callback applies sqrt, so total power stays flat through the switch.
@@ -196,6 +219,9 @@ impl App {
         if let Some(t) = &self.tray {
             let _ = t.set_tooltip(Some(&label));
         }
+        // Re-arm after the match: an Off click just set `stop_at`, and the loop computed
+        // `flow` before that, so without this the wake-up for the stop never comes.
+        *flow = self.wait();
     }
 
     /// Exactly one checkmark, always the truth — the menu's item count is the roadmap
@@ -212,6 +238,8 @@ impl App {
             self.controls.set(i, 0.0, ms);
         }
         self.current = None;
+        // Release the device once the ramp lands — not on the click. §2, §5.
+        self.stop_at = Some(Instant::now() + Duration::from_millis(ms as u64));
     }
 
     /// V1: release the device and say so, but keep the colour checked (VISION.md §4.3).
@@ -224,6 +252,15 @@ impl App {
     }
 
     fn maybe_quit(&mut self, flow: &mut tao::event_loop::ControlFlow) {
+        if let Some(at) = self.stop_at {
+            if Instant::now() >= at {
+                // The Off fade has landed: dropping the Stream stops the callback and
+                // releases the device (§2). Without this, "Off" only goes quiet.
+                self.stream = None;
+                self.stop_at = None;
+                *flow = self.wait();
+            }
+        }
         if let Some(at) = self.quit_at {
             if Instant::now() >= at {
                 self.stream = None; // drop releases the device
@@ -298,8 +335,21 @@ fn build_stream(
 
     let err_fn = {
         let proxy = proxy.clone();
-        move |_e: cpal::Error| {
-            let _ = proxy.send_event(AppEvent::DeviceLost);
+        move |e: cpal::Error| {
+            // Only these mean the stream is genuinely dead. cpal 0.18 handles the rest
+            // live: DeviceChanged = the route moved and cpal already followed it, the
+            // stream stays active; Xrun is one glitch; RealtimeDenied still plays. A
+            // rebuild fixes none of those — tearing down for them turns a hiccup into
+            // permanent silence, which is the very "why no sound" bug the docs warn of.
+            let dead = matches!(
+                e.kind(),
+                cpal::ErrorKind::DeviceNotAvailable
+                    | cpal::ErrorKind::HostUnavailable
+                    | cpal::ErrorKind::StreamInvalidated
+            );
+            if dead {
+                let _ = proxy.send_event(AppEvent::DeviceLost);
+            }
         }
     };
 

@@ -356,12 +356,16 @@ mod level_match {
     const RATE: u32 = 48_000;
     const SECONDS: usize = 30;
     const TARGET: f64 = -33.0;
+    /// Ceiling, not target. −33 LUFS says how loud the colours *feel*; this says the
+    /// trims never hand the device a signal already at full scale, so a lossy encoder
+    /// or volume boost downstream still has room.
+    const MAX_DBTP: f64 = -1.0;
 
-    /// Integrated loudness and the peak sample of `node` at `gain`, over the §5 render.
+    /// Loudness, loudest sample and true peak of `node` at `gain`, over the §5 render.
     /// The noise seed is fixed (node default, hash 0), so this is reproducible.
-    fn measure(mut node: impl AudioUnit, gain: f32) -> (f64, f32) {
+    fn measure(mut node: impl AudioUnit, gain: f32) -> (f64, f32, f64) {
         node.set_sample_rate(RATE as f64);
-        let mut meter = EbuR128::new(1, RATE, Mode::M).unwrap();
+        let mut meter = EbuR128::new(1, RATE, Mode::M | Mode::TRUE_PEAK).unwrap();
         let mut peak = 0.0f32;
         let mut block = vec![0.0f32; 4_800]; // 100 ms; 300 blocks make 30 s.
         for _ in 0..(SECONDS * RATE as usize) / block.len() {
@@ -371,7 +375,15 @@ mod level_match {
             }
             meter.add_frames_f32(&block).unwrap();
         }
-        (meter.loudness_momentary().unwrap(), peak)
+        (
+            meter.loudness_momentary().unwrap(),
+            peak,
+            meter.true_peak(0).unwrap(),
+        )
+    }
+
+    fn dbtp(linear: f64) -> f64 {
+        20.0 * linear.log10()
     }
 
     #[test]
@@ -384,10 +396,15 @@ mod level_match {
         let levels = [measured[0].0, measured[1].0, measured[2].0];
         let high = levels.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
         let low = levels.iter().fold(f64::INFINITY, |a, &b| a.min(b));
-        for (i, (lufs, peak)) in measured.into_iter().enumerate() {
+        for (i, (lufs, peak, true_peak)) in measured.into_iter().enumerate() {
             assert!(lufs.is_finite(), "colour {i} metered {lufs}");
             // §6 bounded: never a sample outside ±1.0, even before the fade.
             assert!(peak <= 1.0, "colour {i} peaks at {peak}");
+            assert!(
+                dbtp(true_peak) <= MAX_DBTP,
+                "colour {i} true peak is {:.2} dBTP, ceiling {MAX_DBTP}",
+                dbtp(true_peak)
+            );
             assert!(
                 (lufs - TARGET).abs() < 0.5,
                 "colour {i} measures {lufs:.2} LUFS, target {TARGET}"
@@ -399,13 +416,22 @@ mod level_match {
     #[test]
     #[ignore = "one-off §5 derivation: run with --include-ignored --nocapture"]
     fn derive_trims() {
-        for (name, (unity, _)) in [
-            ("white", measure(white(), 1.0)),
-            ("pink", measure(pink::<f32>(), 1.0)),
-            ("brown", measure(brown::<f32>(), 1.0)),
+        let white = measure(white(), 1.0);
+        let pink = measure(pink::<f32>(), 1.0);
+        let brown = measure(brown::<f32>(), 1.0);
+        for (name, unity, trim) in [
+            ("white", white, TRIMS[0]),
+            ("pink", pink, TRIMS[1]),
+            ("brown", brown, TRIMS[2]),
         ] {
-            let trim = 10f64.powf((TARGET - unity) / 20.0);
-            println!("{name}: unity {unity:+.3} LUFS -> trim {trim:.6}");
+            // Unity gain also carries the worst-case true peak: the trims are all
+            // below 1.0, so anything louder than that at unity stays out of range.
+            println!(
+                "{name}: unity {:+.3} LUFS tp {:.2} dBTP -> trim {trim:.6} ({:+.3} LU)",
+                unity.0,
+                dbtp(unity.2),
+                unity.0 - TARGET
+            );
         }
     }
 }

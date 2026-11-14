@@ -170,11 +170,17 @@ The v1 design assumed a settings window and therefore a Tauri shell + WebView2. 
 | Menu | **`muda`** (Tauri team, re-exported by `tray-icon::menu`) | Native menus, `MenuItem::set_checked`, `Submenu`, `PredefinedMenuItem` |
 | Event loop | **`tao`** (Tauri team) | `TrayIconEvent::set_event_handler` / `MenuEvent::set_event_handler` forwarded via `EventLoopProxy` so the loop wakes on tray events. Documented path for standalone use. |
 | Audio | **`cpal`** | Device enumeration, WASAPI/CoreAudio, error callbacks |
+| Hotkey | **`global-hotkey`** (also Tauri team: `tauri-apps/global-hotkey`) | `GlobalHotKeyManager::register(HotKey::new(mods, Code::N))`, events on its own receiver. Same origin as the tray code, so dropping Tauri costs nothing here. |
+| Autostart | **`auto-launch`** | `AutoLaunchBuilder` → `enable`/`disable`/`is_enabled`; HKCU Run on Windows, LaunchAgent on macOS (V2, §8) for free |
 | DSP | `noisegen-core`, pure Rust | No device types, fully testable offline |
 
 **You still get the Tauri ecosystem** (same crates Tauri's own tray support is built from) without shipping a browser. Result: no WebView2 dependency, no JS toolchain, ~3 MB installer, ~10–20 MB RSS instead of ~100 MB, and cold start fast enough that autostart is free.
 
-**Costs, stated honestly:** autostart, single-instance, and the global hotkey become our code (~150 lines total: `HKCU\...\Software\Microsoft\Windows\CurrentVersion\Run`, a named mutex, `RegisterHotKey`), and **if a rich settings UI is ever wanted we add a window back** — either `wry` directly or Tauri proper. That is a V2 decision with a known, cheap re-entry path, which is why giving it up now is safe.
+**Costs, stated honestly.** An earlier draft of this file claimed dropping Tauri meant "autostart, single-instance and the global hotkey become our code (~150 lines)". That was wrong in two ways. Two of those three are Tauri-ecosystem crates we can link directly — `global-hotkey` *is* Tauri's hotkey plugin backend, and `auto-launch` has carried macOS LaunchAgent quirks since 2019 — so the real cost is one more dependency each, not our own `RegisterHotKey` and registry-poking. Acceptance criteria #9 and #10 now rest on code somebody else has debugged in production, which is the whole point of this stack choice.
+
+The one that genuinely stays ours is **single-instance**: a named mutex plus `GetLastError() == ERROR_ALREADY_EXISTS`, ~10 lines against the `windows` crate we already link transitively through cpal. The crates.io options are unmaintained and this is not a wheel worth inheriting a stranger's `unsafe` for.
+
+So the honest remainder of "our code" is: the mutex, the tray-menu wiring, the device-recovery state machine, the presets, and the DSP. **If a rich settings UI is ever wanted we add a window back** — either `wry` directly or Tauri proper. That is a V2 decision with a known, cheap re-entry path, which is why giving it up now is safe.
 
 ### 6.2 Process & threads
 

@@ -20,34 +20,54 @@ This is the missing middle between VISION §4 (recipe names) and VISION §9 (tol
 | "Corner" of a one-pole | `fc = (1 − a) / (2π) · fs` for `y[n] = a·y[n−1] + (1−a)·x[n]`, valid for `a → 1` |
 | Hard rule | The audio callback performs **no allocation, no locking of UI-held mutexes, no I/O**. All coefficients are precomputed. |
 
+### 1.1 The reuse rule
+
+A primitive in this file is not a thing to write; it is a thing to *name*. If a maintained crate already does it, the crate is the implementation and this spec says which one — same licence terms as everything else here (MIT / Apache-2.0, see NOTICE.md), and `cargo deny` in CI refuses anything else.
+
+| Concern | Crate | What is still ours |
+|---|---|---|
+| Biquad coefficients + state (§3.1) | `biquad` | which stage, at what corner and Q |
+| Loudness measurement (§9.1) | `ebur128` | the targets in §9.3, and the trim table |
+| Distributions (§2, §5) | `rand_distr` | which distribution fits the physics |
+| FFT for the §10 tests | `rustfft` (dev only) | the Welch averaging |
+
+Explicitly **not** used: `fundsp` — it is a filter-graph framework with its own allocation model, which collides with the §1 hard rule and our fixed 256-frame blocks. Take primitives, not frameworks. And `noise` on crates.io is Perlin/value noise for terrain, not audio colour; it looks exactly right in a `Cargo.toml` and is the wrong crate.
+
+What a crate cannot give us is §4–§6: which spectrum, modulated how, shaped into what, so that a sound reads as rain rather than as filtered hiss. That is the product, and it is the only part of this file that is written as design rather than as a pointer.
+
 ---
 
 ## 2. Random source & determinism
 
 - One independent PRNG **per generator instance**: `rand_chacha::ChaCha12Rng`, pinned. Not `SmallRng` — its backend is chosen by target features, so a §10.5 golden file rendered on one machine would not match another's. Never share one stream between layers — it would correlate the layers and is a debugging trap.
 - Seed: random per run in production; **fixed per test** in CI. Same seed ⇒ bit-identical buffer (golden file).
-- Colours use **uniform** white: `w = 2u − 1`, variance `1/3`. Gaussian is only needed where a distribution matters physically (crackle amplitudes), via Box–Muller.
+- Colours use **uniform** white: `w = 2u − 1`, variance `1/3`. Do not hand-roll this; `Rng::random::<f32>()` then one subtraction.
+- Anywhere a distribution other than uniform is needed — Gaussian (Box–Muller), log-normal droplet intervals, exponential inter-arrival times — use [`rand_distr`](https://docs.rs/rand_distr) (`rand_distr::Normal`, `LogNormal`, `Exp1`, `Poisson`). It samples from the same `ChaCha12Rng` and is deterministic under a fixed seed, so §10.5 still holds. **Do not implement Box–Muller.**
 - "Uniform vs Gaussian" does not change the spectrum. Colour = spectrum, not histogram.
 
 ---
 
 ## 3. Filter primitives
 
-### 3.1 RBJ biquad (all band filters)
+> **Do not implement a filter.** Coefficients and state come from [`biquad`](https://docs.rs/biquad) (`no_std`, MIT OR Apache-2.0). Every filter in this file — rain HPF/LPF/shelf, droplet BPF, the grey peaking cascade, Light Focus's LPF, the fan turbulence stages — is one `Type` and a `Q`. The sections below specify *which* filter, at *what* corner and *what* Q; they deliberately do not specify coefficients, because transcribing the RBJ cookbook by hand is a per-row chance at being wrong and the crate has already been checked against scipy.
 
-With `ω0 = 2π f0 / fs`, `α = sin ω0 / (2Q)`:
+### 3.1 RBJ biquad — via `biquad`
 
-| Type | b0 | b1 | b2 | a0 | a1 | a2 |
-|---|---|---|---|---|---|---|
-| LPF | `(1−cos)/2` | `1−cos` | `(1−cos)/2` | `1+α` | `−2cos` | `1−α` |
-| HPF | `(1+cos)/2` | `−(1+cos)` | `(1+cos)/2` | `1+α` | `−2cos` | `1−α` |
-| BPF (constant skirt gain) | `α` | `0` | `−α` | `1+α` | `−2cos` | `1−α` |
-| Peaking (boost/cut `A=10^(dB/20)`) | `1+αA` | `−2cos` | `1−αA` | `1+α` | `−2cos` | `1−α` |
-| Low-shelf (cut/boost `A=10^(dB/40)`, `S=1`) | `A[(A+1)−(A−1)cos+2√A·α]` | `2A[(A−1)−(A+1)cos]` | `A[(A+1)−(A−1)cos−2√A·α]` | `(A+1)+(A−1)cos+2√A·α` | `−2[(A−1)+(A+1)cos]` | `(A+1)+(A−1)cos−2√A·α` |
+```rust
+let c = biquad::Coefficients::<f32>::from_params(
+    biquad::Type::LowPass, fs.hz(), f0.hz(), biquad::Q_BUTTERWORTH_F32)?;
+let mut lp = biquad::DirectForm2Transposed::<f32>::new(c);   // per channel, built once
+```
 
-Normalise by `a0`, use **Direct Form II Transposed**, store two state samples per instance. Always `0 < Q`, `f0 < fs/2` (clamp `f0 ≤ 0.45·fs`).
+| Spec item | Decision |
+|---|---|
+| Form | `DirectForm2Transposed` — cheapest and most stable for a filter whose coefficients are static, which is every filter we build. `DirectForm1` only if a stage ever has to be retuned mid-note; ours don't (§3.1 anti-pattern below). |
+| Normalisation | The crate pre-divides by `a0`. Store `Coefficients`, never raw `b/a` arrays. |
+| Retuning | `update_coefficients` / `replace_coefficients` (the latter returns the old pair so it can be freed off the audio thread — see §1 hard rule). |
+| Guard rails | `from_params` already returns `Err(OutsideNyquist)` / `Err(NegativeQ)`. Propagate at stream build; never unwrap on the audio thread. The crate's Nyquist bound is `f0 < fs/2`; we still clamp to `f0 ≤ 0.45·fs` for margin. |
+| **`Q` default** | `Q_BUTTERWORTH_F32` (= 1/√2) for every LPF/HPF/Peaking/shelf stage unless a row elsewhere says otherwise. It is the flattest-passband choice, so it adds no colour the calibration table then has to undo. The droplet resonator is the sole exception — §6.1. |
 
-**`Q` defaults to `0.707`** (Butterworth) for every LPF/HPF/Peaking/shelf stage unless the row below says otherwise. It is the flattest-passband choice, so it is the one that adds no colour the calibration table then has to undo. The droplet resonator is the sole exception — see §6.1.
+**Shelf and peaking gain convention.** `biquad` takes the gain **in dB** and applies `A = 10^(dB/40)` internally for `LowShelf`, `HighShelf` **and** `PeakingEQ`. Earlier revisions of this file stated `A = 10^(dB/20)` for `Peaking` and gave `a0 = 1+α`, `a2 = 1−α`; that is not the RBJ cookbook (which is `1+α/A`, `1−α/A`) and a cascade built from it lands off the §4.4 grey target. The row has been deleted rather than corrected, so there is nothing left to transcribe wrong.
 
 **Anti-pattern:** recomputing coefficients per sample. Coefficients are recomputed only when `fs` or a tone parameter changes, written into a double-buffered slot, and picked up at a block boundary.
 
@@ -141,6 +161,8 @@ The product bet (§1 VISION) is *nothing ever loops*. That is a property of the 
 | Machine RPM / amplitude drift | brown | 0.02 – 0.05 Hz | ±0.5 % frequency, ±1.5 dB |
 | Droplet / crackle timing | Poisson or Cox (doubly-stochastic) process | — | log-uniform amplitudes |
 
+Both halves of that row are `rand_distr`: a Cox process is a Poisson arrival stream (`Exp1` inter-arrival times) whose rate is itself noise, and the log-uniform amplitudes are `LogNormal`. Writing the sampling by hand is where "metronomic droplets" bugs hide.
+
 Rules:
 - Modulator bandwidth must be **below 0.5 Hz**. Anything faster becomes a rhythm you can count, and a countable rhythm is a loop with extra steps.
 - Frequency jitter must stay **< 1 %** of the fundamental, or it beats audibly against its own harmonics.
@@ -233,16 +255,27 @@ With an **equal-power** crossfade `g₁ = √(1−t)`, `g₂ = √t`: `p = 1` fo
 
 VISION §7 #4 requires **preset switching to change perceived level by < 1.5 dB**. Hand-tuned constants cannot hold that across generator changes, so the table is **generated**.
 
-### 9.1 Measure — ITU-R BS.1770-4 integrated loudness
-Two-stage K-weighting then gated mean-square:
+### 9.1 Measure — ITU-R BS.1770-4 integrated loudness, via `ebur128`
 
-Stage 1 (pre-filter), coefficients as published for **48 kHz**:
-`b = [1.53512485958697, −2.69169618940638, 1.19839281085285]`, `a = [1, −1.69065929318241, 0.73248077421585]`
-Stage 2 (RLB high-pass): `b = [1, −2, 1]`, `a = [1, −1.99004745483398, 0.99007226037020]`
+```rust
+let mut m = ebur128::EbuR128::new(1, fs, ebur128::Mode::M)?;  // mono, any fs
+m.add_frames_f32(&render)?;
+let lufs = m.loudness_global()?;
+```
 
-`LUFS = −0.691 + 10·log₁₀( Σᵢ Gᵢ · zᵢ )`, `Gᵢ = 1` for L/R, with 400 ms blocks, 75 % overlap, a −70 LUFS absolute gate and a −10 LU relative gate.
+[`ebur128`](https://docs.rs/ebur128) (MIT) implements the whole procedure — the two-stage K-weighting, 400 ms blocks at 75 % overlap, the −70 LUFS absolute and −10 LU relative gates, and the −0.691 offset — and, per its own docs, *"supports all samplerates by recalculation of the filter coefficients"*. That closes the trap this section used to warn about: there is no 44.1 kHz problem, so no resampling of the measurement input and no hand-derived coefficient sets. Verified against the source, not the readme: the non-test `energy_to_loudness` is `10·log₁₀(energy) − 0.691`.
 
-⚠️ Those coefficients are **48 kHz specific**. Either design the measurement filters from their analog prototypes at the actual rate, or resample the measurement input to 48 kHz. Do not apply them at 44.1 kHz and trust the number.
+Keep the constants as provenance only; nothing in `calibrate` computes them:
+
+| Item | Value |
+|---|---|
+| Stage 1 (pre-filter) @48 kHz | `b = [1.53512485958697, −2.69169618940638, 1.19839281085285]`, `a = [1, −1.69065929318241, 0.73248077421585]` |
+| Stage 2 (RLB HP) @48 kHz | `b = [1, −2, 1]`, `a = [1, −1.99004745483398, 0.99007226037020]` |
+| Gates | −70 LUFS absolute, −10 LU relative, 400 ms / 75 % overlap |
+
+**Do not implement K-weighting or the gating.** If a measurement ever disagrees with `ebur128`, the generator is wrong, not the meter.
+
+The one judgement left to us is `Mode`: use `Mode::M` (momentary) for the 60 s render, which is what `loudness_global` integrates, and `Mode::I` when §10.2 asserts a finished preset. Mono `new(1, …)` is correct because the generators are mono (§1); if stereo width ever lands in V2, the channel weights `Gᵢ` start mattering and the call must say so.
 
 ### 9.2 Compute the trim
 ```
@@ -266,7 +299,7 @@ Regenerate with `cargo run --bin calibrate -- --fs 48000 --seconds 60` (the bina
 
 Offline, deterministic, no audio device. 60 s render, fixed seed, `fs = 48000` unless stated.
 
-**10.1 Spectra** — Welch PSD: Hann windows, 1 s segments, 50 % overlap.
+**10.1 Spectra** — Welch PSD: Hann windows, 1 s segments, 50 % overlap, via [`rustfft`](https://docs.rs/rustfft) (dev-dependency only — it never enters the shipped binary). `RealFftPlanner` + a per-generator FFT plan built once in the test harness; the windowing and averaging around it are ours, and are ~30 lines of test code, not a primitive.
 
 | Generator | Assertion |
 |---|---|
@@ -303,6 +336,11 @@ Offline, deterministic, no audio device. 60 s render, fixed seed, `fs = 48000` u
 **Fetched and verified this session**
 - Dependency/stream APIs: https://github.com/rustaudio/cpal (`UPGRADING.md` — 0.18 paused streams, `play()` required; `examples/beep.rs` — `CallbackInfo::xrun()`, `ErrorKind::DeviceChanged`, `Stream::stop(Some(Duration))`; `src/host/wasapi/stream.rs` — `IMMNotificationClient`)
 - Crate licence fields: https://github.com/rustaudio/cpal · https://github.com/tauri-apps/tray-icon · https://github.com/tauri-apps/muda · https://github.com/tauri-apps/tao (`Cargo.toml`)
+
+**Vendored and read this session (API surface confirmed against the crate source, not the readme)**
+- `biquad` 0.6.0 — `Type` variants, `from_params` Nyquist/Q guards, DF1 vs DF2T trade-off, and the `A = 10^(dB/40)` shelf **and peaking** convention (`coefficients.rs`)
+- `ebur128` 0.1.11 — "supports all samplerates by recalculation of the filter coefficients" (`lib.rs`); `energy_to_loudness` = `10·log₁₀(e) − 0.691` (`utils.rs`)
+- `global-hotkey` 0.10.0 / `auto-launch` 0.6.0 — `GlobalHotKeyManager::register`, `AutoLaunchBuilder::build` + `enable`/`disable`/`is_enabled`
 
 **Standard / published — implement against the primary text, not this summary**
 - Paul Kellet, "Pink noise filters", 1999 — http://www.firstpr.com.au/dsp/pink-noise/ (cascade constants **and** the brown-noise recipe, reproduced in §4.2–4.3; re-check digits against the page before M3)

@@ -2,9 +2,9 @@
 
 NoiseGen links statically against Rust crates. This file records the licences we knew about at design time and the procedure that keeps the list honest. **It is not the shipping notice** — the shipping notice must be generated from the lockfile (see bottom).
 
-## The four crates the design rests on
+## The crates the design rests on
 
-Field values below are the `license` field from each repository's `Cargo.toml`, fetched from the default branch on 2026-11-13:
+Field values below are the `license` field reported by `cargo info` on 2026-11-14 (for the original four: from each repository's `Cargo.toml`, 2026-11-13):
 
 | Crate | Role in NoiseGen | `license` field |
 |---|---|---|
@@ -12,6 +12,13 @@ Field values below are the `license` field from each repository's `Cargo.toml`, 
 | [`tray-icon`](https://github.com/tauri-apps/tray-icon) | tray / notification-area icon, tooltip, click events | `MIT OR Apache-2.0` |
 | [`muda`](https://github.com/tauri-apps/muda) | native menus, checkable items, submenus (re-exported as `tray_icon::menu`) | `Apache-2.0 OR MIT` |
 | [`tao`](https://github.com/tauri-apps/tao) | event loop that the tray and menu events are forwarded into | `Apache-2.0` |
+| [`biquad`](https://docs.rs/biquad) | every RBJ filter: coefficients + DF2T state (DSP §3.1) | `MIT OR Apache-2.0` |
+| [`rand_chacha`](https://docs.rs/rand_chacha) | the pinned deterministic PRNG (DSP §2) | `MIT OR Apache-2.0` |
+| [`rand_distr`](https://docs.rs/rand_distr) | Normal / LogNormal / Exp1 for droplet + crackle timing (DSP §2, §5) | `MIT OR Apache-2.0` |
+| [`global-hotkey`](https://github.com/tauri-apps/global-hotkey) | the `Alt+Shift+N` hotkey (VISION §3.6, §7 #10) | `Apache-2.0 OR MIT` |
+| [`auto-launch`](https://docs.rs/auto-launch) | autostart via HKCU Run / LaunchAgent (VISION §7 #9) | `MIT` |
+| [`ebur128`](https://docs.rs/ebur128) | BS.1770 loudness in the `calibrate` tool (DSP §9.1) — offline only, not in the shipped binary | `MIT` |
+| [`rustfft`](https://docs.rs/rustfft) | Welch PSD in the §10 tests — dev-dependency, not in the shipped binary | `MIT OR Apache-2.0` |
 
 Practical reading: dual-licensed crates may be used under Apache-2.0; `cpal` and `tao` are **Apache-2.0 only**, which means the Apache-2.0 §4 obligations (retain the licence and NOTICE, state changes) apply to the shipped binary regardless of which licence NoiseGen itself picks. That is the reason this file exists rather than a one-line credit.
 

@@ -1,0 +1,12 @@
+[package]
+name = "noisegen-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "NoiseGen tray icon. No window, at any point in its life."
+
+[dependencies]
+noisegen-core = { workspace = true }
+noisegen-audio = { workspace = true }
+tao = { workspace = true }
+tray-icon = { workspace = true }

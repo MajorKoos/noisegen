@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-14T21:40:00Z",
+  "title": "Design System: NoiseGen",
+  "colorMeta": {
+    "signal-blue": {
+      "role": "primary",
+      "displayName": "Signal Sky",
+      "oklch": "oklch(75.3% 0.107 249.4)",
+      "tonalRamp": ["#B6F5FF", "#96D4FF", "#77B3EF", "#5994CE", "#3B75AD", "#1B588E", "#003C6F", "#002052"]
+    }
+  },
+  "typographyMeta": {},
+  "elevation": [],
+  "motion": [
+    {
+      "name": "fade-in",
+      "easing": "linear",
+      "purpose": "AUDIBLE, not visual: gain ramps to target over 1.5 s with a sqrt envelope (equal power). NoiseGen's only motion — the app has no visual transition anywhere."
+    },
+    {
+      "name": "fade-out",
+      "easing": "linear",
+      "purpose": "AUDIBLE: 1.0 s to silence on Off, then the stream is dropped to release the device."
+    },
+    {
+      "name": "crossfade",
+      "easing": "linear",
+      "purpose": "AUDIBLE: 1.0 s, both slots ramping over the same window with sqrt applied, so total power stays flat through a colour switch."
+    },
+    {
+      "name": "quit-ramp",
+      "easing": "linear",
+      "purpose": "AUDIBLE: 0.6 s to silence before the process exits."
+    }
+  ],
+  "breakpoints": [],
+  "components": [
+    {
+      "name": "Tray Icon",
+      "ref": "tray-icon",
+      "description": "The product's entire visual presence: a flat 32px filled disc, drawn procedurally in Signal Sky, never an asset. Windows draws the tray slot and any hover highlight.",
+      "html": "<div class=\"ds-tray-disc\" title=\"NoiseGen — Pink\"></div>",
+      "css": ".ds-tray-disc { width: 32px; height: 32px; border-radius: 9999px; background: #78B4F0; } .ds-tray-disc:hover { outline: 1px solid rgba(255,255,255,0.35); outline-offset: 3px; }",
+      "notes": "The :hover outline stands in for Windows' own tray-icon highlight and is not our styling. State tints by sound are decided but unresolved — the gate is 4.5:1 against both the light and dark Windows 11 taskbar, which rules out literal white/pink/brown."
+    }
+  ],
+  "narrative": {
+    "northStar": "Background Appliance",
+    "overview": "NoiseGen is designed the way a fridge or a humidifier is: it runs continuously, it never asks for attention, and the only way you notice it is that the room is different. Its visual character is absence, executed completely — one small disc in the notification area and a native context menu, and then it gets out of the way. Density here is measured in things deliberately not drawn.",
+    "keyCharacteristics": [
+      "The interface is a fade you hear, not a transition you see.",
+      "Everything with a pixel budget belongs to Windows: menu, tooltip, typeface, radius, density.",
+      "One color, one shape, one icon size. The restraint is the design."
+    ],
+    "rules": [
+      {
+        "name": "Contrast-Before-Hue Rule",
+        "body": "A state tint must clear 4.5:1 against both the light and the dark Windows 11 taskbar before its hue is allowed to stand in for a sound name. Legibility in the overflow flyout is the acceptance test; sounding like \"brown\" is secondary.",
+        "section": "colors"
+      },
+      {
+        "name": "Windows Owns the Chrome Rule",
+        "body": "NoiseGen never restyles a native surface. Menu, tooltip, selection highlight, scrollbars and typeface come from the OS in the user's theme.",
+        "section": "colors"
+      },
+      {
+        "name": "No-Type Rule",
+        "body": "Never bundle a font and never set a size or weight. If a screen needs typography that Windows doesn't already provide, that screen shouldn't exist.",
+        "section": "typography"
+      },
+      {
+        "name": "Zero-Surface Rule",
+        "body": "No window, panel, dialog, balloon or toast may be opened — including on first run and including on error. State is communicated only through the icon, its tooltip and the menu's single checkmark.",
+        "section": "layout"
+      },
+      {
+        "name": "Flat-By-Default Rule",
+        "body": "Nothing NoiseGen draws may carry elevation. The disc is one flat fill at all states; state changes are conveyed by hue and by sound, never by lift or glow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep the disc flat, single-colour and high-contrast — it is drawn at 32px and read at a glance inside a flyout.",
+      "Do treat Windows' chrome as the design system's foundation and stay silent about it.",
+      "Do let fades do the expressing: 1.5 s in, 1.0 s out, 1.0 s crossfade, 0.6 s to quit. They are the product's motion."
+    ],
+    "donts": [
+      "Don't invent a button, card, input, nav bar or colour ramp for this system — none exists, and documenting one invites building it.",
+      "Don't name a hue after its sound until it clears 4.5:1 on both Windows taskbar themes.",
+      "Don't add a second visual status indicator without amending the spec, which currently names the checkmark as the only status surface.",
+      "Don't open a window to explain anything. The absence is the point."
+    ]
+  }
+}

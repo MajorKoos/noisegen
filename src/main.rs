@@ -13,9 +13,11 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 /// Menu order: index 0 = White, 1 = Pink, 2 = Brown.
 const COLOURS: [&str; 3] = ["white", "pink", "brown"];
 
-/// Per-colour trims toward one perceived level (DSP.md §5). Hand-tuned placeholders
-/// for −33 LUFS: brown at unity is a wall, white at unity is a hiss.
-const TRIMS: [f32; 3] = [0.05, 0.09, 0.16];
+/// Per-colour trims toward one perceived level: all three measured at −33 LUFS
+/// (DSP.md §5, `level_match::derive_trims`). K-weighting discards brown's bass, so
+/// the wall-sounding colour is the quietest on the meter and needs the biggest trim.
+/// Measured values are the raw 10^((target − unity)/20), unrounded.
+const TRIMS: [f32; 3] = [0.027_160, 0.115_166, 0.355_778];
 
 /// Fade lengths in ms (VISION.md §2, DSP.md §4).
 const FADE_IN_MS: f32 = 1500.0;
@@ -341,4 +343,69 @@ fn icon() -> Icon {
         }
     }
     Icon::from_rgba(rgba, S, S).expect("32x32 rgba is a valid icon")
+}
+
+/// DSP.md §5/§6 — the three colours must land on one perceived level. Render each raw
+/// generator 30 s at 48 kHz through the meter, exactly the §5 measurement recipe.
+#[cfg(test)]
+mod level_match {
+    use super::TRIMS;
+    use ebur128::{EbuR128, Mode};
+    use fundsp::prelude::*;
+
+    const RATE: u32 = 48_000;
+    const SECONDS: usize = 30;
+    const TARGET: f64 = -33.0;
+
+    /// Integrated loudness and the peak sample of `node` at `gain`, over the §5 render.
+    /// The noise seed is fixed (node default, hash 0), so this is reproducible.
+    fn measure(mut node: impl AudioUnit, gain: f32) -> (f64, f32) {
+        node.set_sample_rate(RATE as f64);
+        let mut meter = EbuR128::new(1, RATE, Mode::M).unwrap();
+        let mut peak = 0.0f32;
+        let mut block = vec![0.0f32; 4_800]; // 100 ms; 300 blocks make 30 s.
+        for _ in 0..(SECONDS * RATE as usize) / block.len() {
+            for s in block.iter_mut() {
+                *s = gain * node.get_mono();
+                peak = peak.max(s.abs());
+            }
+            meter.add_frames_f32(&block).unwrap();
+        }
+        (meter.loudness_momentary().unwrap(), peak)
+    }
+
+    #[test]
+    fn colours_land_at_one_level() {
+        let measured = [
+            measure(white(), TRIMS[0]),
+            measure(pink::<f32>(), TRIMS[1]),
+            measure(brown::<f32>(), TRIMS[2]),
+        ];
+        let levels = [measured[0].0, measured[1].0, measured[2].0];
+        let high = levels.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
+        let low = levels.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+        for (i, (lufs, peak)) in measured.into_iter().enumerate() {
+            assert!(lufs.is_finite(), "colour {i} metered {lufs}");
+            // §6 bounded: never a sample outside ±1.0, even before the fade.
+            assert!(peak <= 1.0, "colour {i} peaks at {peak}");
+            assert!(
+                (lufs - TARGET).abs() < 0.5,
+                "colour {i} measures {lufs:.2} LUFS, target {TARGET}"
+            );
+        }
+        assert!(high - low < 1.5, "spread {:.2} LU over {levels:?}", high - low);
+    }
+
+    #[test]
+    #[ignore = "one-off §5 derivation: run with --include-ignored --nocapture"]
+    fn derive_trims() {
+        for (name, (unity, _)) in [
+            ("white", measure(white(), 1.0)),
+            ("pink", measure(pink::<f32>(), 1.0)),
+            ("brown", measure(brown::<f32>(), 1.0)),
+        ] {
+            let trim = 10f64.powf((TARGET - unity) / 20.0);
+            println!("{name}: unity {unity:+.3} LUFS -> trim {trim:.6}");
+        }
+    }
 }

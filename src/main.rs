@@ -1,3 +1,344 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {}
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use fundsp::prelude::*;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+/// Menu order: index 0 = White, 1 = Pink, 2 = Brown.
+const COLOURS: [&str; 3] = ["white", "pink", "brown"];
+
+/// Per-colour trims toward one perceived level (DSP.md §5). Hand-tuned placeholders
+/// for −33 LUFS: brown at unity is a wall, white at unity is a hiss.
+const TRIMS: [f32; 3] = [0.05, 0.09, 0.16];
+
+/// Fade lengths in ms (VISION.md §2, DSP.md §4).
+const FADE_IN_MS: f32 = 1500.0;
+const FADE_OUT_MS: f32 = 1000.0;
+const CROSSFADE_MS: f32 = 1000.0;
+const QUIT_MS: u64 = 600;
+
+/// The only thing the UI thread hands the audio thread: a target amplitude (0..1) and
+/// how long to get there (ms) per slot. One-way, relaxed — the callback never blocks.
+#[derive(Default)]
+struct Controls {
+    target: [AtomicU32; 3],
+    duration_ms: [AtomicU32; 3],
+}
+
+impl Controls {
+    fn set(&self, i: usize, target: f32, dur_ms: f32) {
+        self.target[i].store(target.to_bits(), Ordering::Relaxed);
+        self.duration_ms[i].store(dur_ms as u32, Ordering::Relaxed);
+    }
+
+    fn read(&self, i: usize) -> (f32, f32) {
+        (
+            f32::from_bits(self.target[i].load(Ordering::Relaxed)),
+            self.duration_ms[i].load(Ordering::Relaxed) as f32,
+        )
+    }
+}
+
+enum AppEvent {
+    Menu(tray_icon::menu::MenuId),
+    DeviceLost,
+}
+
+type Noise = fundsp::noise::Noise;
+type White = An<Noise>;
+type Pink = An<Pipe<Noise, Pinkpass<f32>>>;
+type Brown = An<Pipe<Noise, Binop<FrameMul<U1>, Lowpole<f32, U1>, Constant<U1>>>>;
+
+/// The three generators. `fundsp` nodes are `Send` but not `Sync`, so they live in a
+/// thread-local the callback owns — the stream callback always runs on one thread.
+struct Generators {
+    white: White,
+    pink: Pink,
+    brown: Brown,
+    /// Envelope state, ramped per sample toward each slot's target.
+    env: [f32; 3],
+}
+
+thread_local! {
+    static GENS: RefCell<Option<Generators>> = const { RefCell::new(None) };
+}
+
+fn main() {
+    let event_loop = tao::event_loop::EventLoopBuilder::<AppEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    // Built once at startup and never rebuilt — selecting only moves checkmarks.
+    let menu = Menu::new();
+    let off = CheckMenuItem::with_id("off", "Off", true, true, None);
+    let colours: Vec<CheckMenuItem> = COLOURS
+        .iter()
+        .map(|n| CheckMenuItem::with_id(*n, title_case(n), true, false, None))
+        .collect();
+    let quit = MenuItem::with_id("quit", "Quit", true, None);
+
+    menu.append(&off).unwrap();
+    menu.append(&PredefinedMenuItem::separator()).unwrap();
+    for c in &colours {
+        menu.append(c).unwrap();
+    }
+    menu.append(&PredefinedMenuItem::separator()).unwrap();
+    menu.append(&quit).unwrap();
+
+    let controls = Arc::new(Controls::default());
+
+    // Register before the tray exists so no early click is dropped. Menu events arrive
+    // on tray-icon's own message thread; funnel them onto the event loop.
+    MenuEvent::set_event_handler(Some({
+        let proxy = proxy.clone();
+        move |e: MenuEvent| {
+            let _ = proxy.send_event(AppEvent::Menu(e.id));
+        }
+    }));
+
+    let mut tray = match TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_icon(icon())
+        .with_tooltip("NoiseGen — Off")
+        .build()
+    {
+        Ok(t) => {
+            // Left OR right click opens the same menu (VISION.md §2).
+            t.set_show_menu_on_left_click(true);
+            Some(t)
+        }
+        Err(e) => {
+            eprintln!("tray icon failed: {e}");
+            None
+        }
+    };
+
+    let stream = build_stream(&controls, &proxy);
+    let mut app = App {
+        controls,
+        tray: tray.take(),
+        stream,
+        off: off.clone(),
+        colours: colours.clone(),
+        current: None,
+        quit_at: None,
+    };
+
+    event_loop.run(move |event, _target, flow| {
+        *flow = app.wait();
+        match event {
+            tao::event::Event::UserEvent(AppEvent::Menu(id)) => app.on_menu(&id, flow),
+            tao::event::Event::UserEvent(AppEvent::DeviceLost) => app.on_device_lost(),
+            _ => app.maybe_quit(flow),
+        }
+    });
+}
+
+struct App {
+    controls: Arc<Controls>,
+    tray: Option<TrayIcon>,
+    stream: Option<cpal::Stream>,
+    /// Menu handles. muda items are `Rc`-backed, so these drive the same native
+    /// items the tray menu owns — the menu is never rebuilt, only re-checked.
+    off: CheckMenuItem,
+    colours: Vec<CheckMenuItem>,
+    current: Option<usize>,
+    quit_at: Option<Instant>,
+}
+
+impl App {
+    fn wait(&self) -> tao::event_loop::ControlFlow {
+        match self.quit_at {
+            Some(t) => tao::event_loop::ControlFlow::WaitUntil(t),
+            None => tao::event_loop::ControlFlow::Wait,
+        }
+    }
+
+    fn on_menu(&mut self, id: &tray_icon::menu::MenuId, flow: &mut tao::event_loop::ControlFlow) {
+        if id == "quit" {
+            for i in 0..3 {
+                self.controls.set(i, 0.0, QUIT_MS as f32);
+            }
+            let at = Instant::now() + Duration::from_millis(QUIT_MS);
+            self.quit_at = Some(at);
+            *flow = tao::event_loop::ControlFlow::WaitUntil(at);
+            return;
+        }
+
+        let picked = COLOURS.iter().position(|c| id == *c);
+        match (self.current, picked) {
+            (Some(_), None) => self.fade_all_out(FADE_OUT_MS),
+            (None, Some(n)) => self.controls.set(n, 1.0, FADE_IN_MS),
+            (Some(old), Some(new)) if old != new => {
+                // Equal-power crossfade: both slots ramp over the same window, and the
+                // callback applies sqrt, so total power stays flat through the switch.
+                self.controls.set(old, 0.0, CROSSFADE_MS);
+                self.controls.set(new, 1.0, CROSSFADE_MS);
+            }
+            _ => {}
+        }
+        if picked.is_some() {
+            self.current = picked;
+        }
+        self.sync_checks();
+
+        let label = match self.current {
+            Some(i) => format!("NoiseGen — {}", title_case(COLOURS[i])),
+            None => "NoiseGen — Off".into(),
+        };
+        if let Some(t) = &self.tray {
+            let _ = t.set_tooltip(Some(&label));
+        }
+    }
+
+    /// Exactly one checkmark, always the truth — the menu's item count is the roadmap
+    /// and the checkmark is the only status surface we have (VISION.md §2).
+    fn sync_checks(&self) {
+        self.off.set_checked(self.current.is_none());
+        for (i, item) in self.colours.iter().enumerate() {
+            item.set_checked(self.current == Some(i));
+        }
+    }
+
+    fn fade_all_out(&mut self, ms: f32) {
+        for i in 0..3 {
+            self.controls.set(i, 0.0, ms);
+        }
+        self.current = None;
+    }
+
+    /// V1: release the device and say so, but keep the colour checked (VISION.md §4.3).
+    /// Rebuilding on the new default device every 5 s is M3.
+    fn on_device_lost(&mut self) {
+        self.stream = None;
+        if let Some(t) = &self.tray {
+            let _ = t.set_tooltip(Some("NoiseGen — no output device"));
+        }
+    }
+
+    fn maybe_quit(&mut self, flow: &mut tao::event_loop::ControlFlow) {
+        if let Some(at) = self.quit_at {
+            if Instant::now() >= at {
+                self.stream = None; // drop releases the device
+                *flow = tao::event_loop::ControlFlow::Exit;
+            }
+        }
+    }
+}
+
+/// Open the default output device at its native config. The callback allocates nothing,
+/// takes no lock and does no I/O: it reads the atomics and sums three generators
+/// through a per-slot equal-power envelope (§1, §4.2).
+fn build_stream(
+    controls: &Arc<Controls>,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) -> Option<cpal::Stream> {
+    let device = cpal::default_host().default_output_device()?;
+    let config = device.default_output_config().ok()?;
+    let sample_rate = config.sample_rate() as f64;
+    let channels = if config.channels() == 0 {
+        1
+    } else {
+        config.channels() as usize
+    };
+
+    let controls = controls.clone();
+    let data_fn = move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
+        GENS.with(|slot| {
+            let mut cell = slot.borrow_mut();
+            let g = cell.get_or_insert_with(|| {
+                let mut g = Generators {
+                    white: white(),
+                    pink: pink::<f32>(),
+                    brown: brown::<f32>(),
+                    env: [0.0; 3],
+                };
+                // Brown's 10 Hz corner is rate-dependent, so tell the node its rate.
+                g.pink.set_sample_rate(sample_rate);
+                g.brown.set_sample_rate(sample_rate);
+                g
+            });
+
+            // Per-frame target level and per-sample ramp step, read from the atomics.
+            let mut level = [0.0f32; 3];
+            let mut step = [0.0f32; 3];
+            for i in 0..3 {
+                let (target, ms) = controls.read(i);
+                let seconds = (ms / 1000.0).max(0.001) as f64;
+                step[i] = (1.0 / (seconds * sample_rate)) as f32;
+                level[i] = target;
+            }
+
+            for frame in data.chunks_mut(channels) {
+                for i in 0..3 {
+                    // Ramp every sample, so a re-anchored target never steps (§4).
+                    g.env[i] = ramp(g.env[i], level[i], step[i]);
+                }
+                let mut mixed = 0.0f32;
+                if g.env[0] > 0.0 {
+                    mixed += TRIMS[0] * g.env[0].sqrt() * g.white.get_mono();
+                }
+                if g.env[1] > 0.0 {
+                    mixed += TRIMS[1] * g.env[1].sqrt() * g.pink.get_mono();
+                }
+                if g.env[2] > 0.0 {
+                    mixed += TRIMS[2] * g.env[2].sqrt() * g.brown.get_mono();
+                }
+                frame.fill(mixed); // mono → every channel
+            }
+        });
+    };
+
+    let err_fn = {
+        let proxy = proxy.clone();
+        move |_e: cpal::Error| {
+            let _ = proxy.send_event(AppEvent::DeviceLost);
+        }
+    };
+
+    let stream = device
+        .build_output_stream::<f32, _, _>(config.config(), data_fn, err_fn, None)
+        .ok()?;
+    stream.play().ok()?; // cpal ≥0.18 hands back a paused stream — skip this and it is silent forever.
+    Some(stream)
+}
+
+fn ramp(current: f32, target: f32, step: f32) -> f32 {
+    if current < target {
+        (current + step).min(target)
+    } else {
+        (current - step).max(target)
+    }
+}
+
+fn title_case(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// A flat filled disc — legible inside the Windows 11 overflow flyout.
+fn icon() -> Icon {
+    const S: u32 = 32;
+    let mut rgba = vec![0u8; (S * S * 4) as usize];
+    let c = (S as f32 - 1.0) / 2.0;
+    let r = S as f32 / 2.0 - 1.0;
+    for y in 0..S {
+        for x in 0..S {
+            let dx = x as f32 - c;
+            let dy = y as f32 - c;
+            if dx * dx + dy * dy <= r * r {
+                let i = ((y * S + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[120, 180, 240, 255]);
+            }
+        }
+    }
+    Icon::from_rgba(rgba, S, S).expect("32x32 rgba is a valid icon")
+}

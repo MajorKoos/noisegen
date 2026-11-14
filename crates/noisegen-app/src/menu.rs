@@ -12,9 +12,7 @@ use noisegen_core::preset::{Preset, V1_PRESETS};
 // Via tray-icon's re-export rather than a direct muda dependency: one version to
 // resolve, and no chance of the menu type the app builds differing from the one
 // `with_menu` expects (VISION §6.1).
-use tray_icon::menu::{
-    CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu,
-};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
 /// Off, then the presets, then the timer radio, autostart, Quit.
 ///
@@ -261,7 +259,10 @@ mod tests {
     #[test]
     fn selecting_a_sound_returns_the_preset_for_the_tooltip() {
         let TrayMenu { items, .. } = build();
-        assert_eq!(items.select_sound(Some(2)).map(|p| p.id), Some("rainy-window"));
+        assert_eq!(
+            items.select_sound(Some(2)).map(|p| p.id),
+            Some("rainy-window")
+        );
         assert_eq!(items.select_sound(None).map(|p| p.id), None);
     }
 
@@ -279,7 +280,10 @@ mod tests {
     fn every_item_maps_to_an_action_and_nothing_else_does() {
         let TrayMenu { items, .. } = build();
         assert_eq!(classify(items.quit.id(), &items), Some(Action::Quit));
-        assert_eq!(classify(items.autostart.id(), &items), Some(Action::Autostart));
+        assert_eq!(
+            classify(items.autostart.id(), &items),
+            Some(Action::Autostart)
+        );
         assert_eq!(classify(items.off.id(), &items), Some(Action::Sound(None)));
         assert_eq!(
             classify(items.presets[3].id(), &items),

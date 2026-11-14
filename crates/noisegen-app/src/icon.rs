@@ -67,7 +67,10 @@ mod tests {
         let rgba = idle_rgba();
         let light = rgba.chunks(4).any(|p| p[0] > 180 && p[3] > 0);
         let dark = rgba.chunks(4).any(|p| p[0] < 60 && p[3] > 0);
-        assert!(light && dark, "glyph needs both a light body and a dark rim");
+        assert!(
+            light && dark,
+            "glyph needs both a light body and a dark rim"
+        );
     }
 
     /// A fully transparent icon reads as "the app is broken" — the exact failure

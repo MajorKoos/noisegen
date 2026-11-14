@@ -36,7 +36,10 @@ fn main() {
         }
     }
 
-    println!("calibrate: fs={fs} seconds={seconds} presets={}", V1_PRESETS.len());
+    println!(
+        "calibrate: fs={fs} seconds={seconds} presets={}",
+        V1_PRESETS.len()
+    );
 
     for preset in V1_PRESETS {
         println!(

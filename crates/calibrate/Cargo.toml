@@ -1,0 +1,9 @@
+[package]
+name = "calibrate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Offline tool that generates the per-preset trim table (DSP §9)."
+
+[dependencies]
+noisegen-core = { workspace = true }

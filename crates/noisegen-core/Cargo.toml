@@ -1,0 +1,8 @@
+[package]
+name = "noisegen-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Procedural audio DSP. No device or UI types, so the suite runs without audio hardware."
+
+[dependencies]

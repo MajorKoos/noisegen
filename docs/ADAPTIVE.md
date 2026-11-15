@@ -1,7 +1,9 @@
-# NoiseGen — Adaptive Mode (planned)
+# NoiseGen — Adaptive Mode
 
-**Status:** planned, not built. This is the whole spec; if it grows sections, it is becoming the
-old over-engineered spec again.
+**Status:** built. The numbers in this spec were the opening guess; the ones that ship are in
+`src/settings.rs` (`NIGHTMASKER`, each with a `NOISEGEN_*` override) and drift is what this
+section got wrong once already, so nothing is restated here. What follows is the design and its
+traps, which still hold. If this grows sections, it is becoming the old over-engineered spec again.
 
 Prior art this copies, in whole or in part: **Ted-678/NightMasker** (Swift) — the 8-octave-band
 architecture; **evilegi/adaptive-white-noise** (JS) — the fast-up/slow-down level law. Read both
@@ -29,13 +31,15 @@ no slider, no calibration dialog, nothing persisted, no new crate.
   the existing `fundsp` generator feeds 8 parallel bandpass branches with live gains, summed.
   PRODUCT.md: "the product's value is generation, not storage." Keeping this also keeps
   nothing-loops-audibly true.
-- **Calibration = the menu click.** The first ~3 s after enabling, the per-band mic RMS *is* the
-  baseline floor (captured while the static colour already plays, so our own output is inside the
-  floor and adaptation means *above what we already produce*). No calibration binary, table or
-  provenance — the same cut DSP §5 made for level trims.
+- **Calibration = the menu click.** For the first calibration window after enabling, the per-band
+  mic RMS *is* the baseline floor (captured while the static colour already plays, so our own
+  output is inside the floor and adaptation means *above what we already produce*). No calibration
+  binary, table or provenance — the same cut DSP §5 made for level trims.
 - **Level law** (adaptive-white-noise's, simplified): per-band target gain rises toward the band's
-  excess-over-floor; smoothing fast up (~0.3 s), slow down (~3 s); hard cap at +6 dB over floor
-  per band. Total output keeps the existing true-peak guard; with adaptive off the shaped chain
+  excess-over-floor, dead below a gate and clamped at a hard cap; smoothing fast up, slow down.
+  Because the floor already contains our own output, the gate is subtracted rather than used as a
+  switch — see the note in `src/adaptive.rs` on why NightMasker's numbers can't both be literal.
+  Total output keeps the existing true-peak guard; with adaptive off the shaped chain
   must sit inside the existing 1.5 LU level-match gate.
 - **Graceful absence.** No default input device at startup → the item is not added. Input stream
   dies (unplug is a real boundary) → adaptive stops, sound continues static, item unchecks. That

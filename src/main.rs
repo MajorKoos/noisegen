@@ -154,12 +154,16 @@ fn main() {
         }
     };
 
-    let stream = build_stream(&controls, &gains, &proxy);
+    let (stream, queue_ms) = match build_stream(&controls, &gains, &proxy) {
+        Some((s, q)) => (Some(s), q),
+        None => (None, 0), // no stream: nothing is in flight
+    };
     let mut app = App {
         controls,
         gains,
         tray: tray.take(),
         stream,
+        queue_ms,
         proxy,
         off: off.clone(),
         colours: colours.clone(),
@@ -187,6 +191,10 @@ struct App {
     gains: Arc<Gains>,
     tray: Option<TrayIcon>,
     stream: Option<cpal::Stream>,
+    /// Queue depth in ms at the moment the stream was opened — see `build_stream`.
+    /// Fades and the quit wait are extended by this much so the last audio written
+    /// is actually played before the stream is dropped.
+    queue_ms: u64,
     /// The mic stream, alive only while Adaptive is checked. Dropping it releases the
     /// device, exactly as the Off fade does for the output stream.
     adaptive_stream: Option<cpal::Stream>,
@@ -237,7 +245,9 @@ impl App {
             for i in 0..3 {
                 self.controls.set(i, 0.0, SETTINGS.quit_ms as f32);
             }
-            let at = Instant::now() + Duration::from_millis(SETTINGS.quit_ms);
+            // The ramp lands queue_ms after we write it; exiting on the ramp would drop
+            // the tail still queued to the DAC.
+            let at = Instant::now() + Duration::from_millis(SETTINGS.quit_ms + self.queue_ms);
             self.quit_at = Some(at);
             *flow = tao::event_loop::ControlFlow::WaitUntil(at);
             return;
@@ -250,7 +260,10 @@ impl App {
                 // Picking after an Off means the device was released (§2: fade out,
                 // *then* stop). Re-open it before the fade-in target is armed.
                 if self.stream.is_none() {
-                    self.stream = build_stream(&self.controls, &self.gains, &self.proxy);
+                    if let Some((s, q)) = build_stream(&self.controls, &self.gains, &self.proxy) {
+                        self.stream = Some(s);
+                        self.queue_ms = q;
+                    }
                 }
                 self.stop_at = None;
                 self.controls.set(n, 1.0, SETTINGS.fade_in_ms);
@@ -316,8 +329,11 @@ impl App {
             self.controls.set(i, 0.0, ms);
         }
         self.current = None;
-        // Release the device once the ramp lands — not on the click. §2, §5.
-        self.stop_at = Some(Instant::now() + Duration::from_millis(ms as u64));
+        // Release the device once the ramp lands — not on the click. §2, §5. The ramp
+        // is heard queue_ms after it is written, so the wait covers that tail too:
+        // dropping the Stream at the ramp would discard the queue mid-fade, and cpal's
+        // Stop does not drain it.
+        self.stop_at = Some(Instant::now() + Duration::from_millis(ms as u64 + self.queue_ms));
     }
 
     /// V1: release the device and say so, but keep the colour checked (VISION.md §4.3).
@@ -360,11 +376,19 @@ impl App {
 /// Open the default output device at its native config. The callback allocates nothing,
 /// takes no lock and does no I/O: it reads the atomics and sums three generators
 /// through a per-slot equal-power envelope (§1, §4.2).
+/// How much audio is in the queue when the ramp lands, in ms, alongside the stream.
+///
+/// The ramp is applied as we *write*, so a fade finishing at t is only heard at
+/// t + this much: dropping the stream when the ramp lands discards the tail still in
+/// flight. At the 4096-frame default on a 48 kHz device that is 85 ms of a 1000 ms
+/// fade, whose envelope is still 0.085 — an amplitude of sqrt(0.085) = 0.29, nearly a
+/// third of full level, cut straight to silence: the click §4 forbids. `0` means we
+/// asked the host for its own default and have nothing to account for.
 fn build_stream(
     controls: &Arc<Controls>,
     gains: &Arc<Gains>,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
-) -> Option<cpal::Stream> {
+) -> Option<(cpal::Stream, u64)> {
     let device = cpal::default_host().default_output_device()?;
     let config = device.default_output_config().ok()?;
     let mut stream_config = config.config();
@@ -490,7 +514,8 @@ fn build_stream(
         .build_output_stream::<f32, _, _>(stream_config, data_fn, err_fn, None)
         .ok()?;
     stream.play().ok()?; // cpal ≥0.18 hands back a paused stream — skip this and it is silent forever.
-    Some(stream)
+    let queue_ms = (ring_frames as f64 * 1000.0 / sample_rate).ceil() as u64;
+    Some((stream, queue_ms))
 }
 
 fn ramp(current: f32, target: f32, step: f32) -> f32 {

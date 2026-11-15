@@ -3,13 +3,20 @@ name: NoiseGen
 description: A tray icon with three sounds — the app draws almost nothing; Windows draws the rest.
 colors:
   signal-blue: "#78B4F0"
+  appliance-charcoal: "#1F2023"
 rounded:
   disc: "9999px"
+  app-icon: "squircle, r = 22.3% of plate width"
 components:
   tray-icon:
     backgroundColor: "{colors.signal-blue}"
     size: "32px"
     rounded: "{rounded.disc}"
+  app-icon:
+    backgroundColor: "{colors.appliance-charcoal}"
+    foregroundColor: "{colors.signal-blue}"
+    size: "16–256px (one .ico)"
+    rounded: "{rounded.app-icon}"
 ---
 
 # Design System: NoiseGen
@@ -27,7 +34,9 @@ measured in things deliberately not drawn.
 **Key Characteristics:**
 - The interface is a fade you hear, not a transition you see.
 - Everything with a pixel budget belongs to Windows: menu, tooltip, typeface, radius, density.
-- One color, one shape, one icon size. The restraint is the design.
+- One color, one shape. The restraint is the design — and where the product must show itself outside
+  the notification area (the app icon, in Start, on the taskbar, in Explorer), it shows the *same*
+  shape in the *same* color on a neutral plate. A plate is chrome, not a second hue.
 
 ## Colors
 
@@ -37,6 +46,14 @@ blue — is Windows' palette, resolved by the OS in the user's theme, and is not
 **Signal Sky** (`#78B4F0` · oklch(75.3% 0.107 249.4)): the tray disc. A mid-light sky blue chosen
 to read as *calm and daytime* rather than as a system alert. It is procedural (a flat filled circle
 drawn at 32×32 in `src/main.rs`), never an asset.
+
+**Appliance Charcoal** (`#1F2023`): the app-icon plate only, never the tray disc. It is a neutral,
+not a hue — chosen so it reads as *chrome* the way a monitor bezel does, so it never competes with
+Signal Sky for "the one color." Its job is separation: a bare disc can't clear contrast against both
+a white Start menu and a dark taskbar at once, so the plate gives the mark a definite edge on light
+surfaces (16:1 on white) and then self-suppresses on dark ones (≈1:1, where the bright disc carries
+it instead at 6.5–9.6:1). Also drawn as math in `build.rs`, never committed as a bitmap — see Shapes.
+
 
 **Direction — state tints (decided, not yet implemented).** The disc should carry the selected
 sound by hue: a pale cool tint for White, a rose tint for Pink, an earth tint for Brown, a neutral
@@ -50,6 +67,15 @@ reaches 1.24:1 on the light bar; an `#8A6A4F` brown reaches 3.34:1 on the dark b
 **Contrast-Before-Hue Rule.** A state tint must clear 4.5:1 against *both* the light and the dark
 Windows 11 taskbar before its hue is allowed to stand in for a sound name. Legibility in the
 overflow flyout is the acceptance test; sounding like "brown" is secondary.
+
+*Measured reality (2026-11-14): no single flat fill can satisfy this.* The equal-ratio optimum
+lands near luminance 0.21 — about 4.0:1 against pure white and pure black, and only ~3.4:1 against
+the real taskbar chrome — and the shipped tints already sit under the rule (the `#EBEBEB` White
+disc reads 1.03:1 on a light taskbar). The app icon escapes it by putting the disc on the charcoal
+plate, which the tray has no room for. How the tray tints answer the rule is an **open decision**
+(per-theme values, a relaxed bar, or something else) — do not claim any one palette satisfies the
+rule as written.
+
 
 **Windows Owns the Chrome Rule.** NoiseGen never restyles a native surface. Menu, tooltip, selection
 highlight, scrollbars and typeface come from the OS in the user's theme; duplicating or overriding
@@ -92,14 +118,21 @@ don't touch.
 ### Rules
 
 **Flat-By-Default Rule.** Nothing NoiseGen draws may carry elevation. The disc is one flat fill at
-all states; state changes are conveyed by hue and by sound, never by lift or glow.
+all states; state changes are conveyed by hue and by sound, never by lift or glow. The app icon's
+plate does not break this: it is a second flat fill underneath the disc, with no offset, no blur and
+no shadow — a plate is a flat fill, and elevation is still zero everywhere.
+
 
 ## Shapes
 
-One silhouette: the perfect circle. It is generated mathematically — every pixel inside a radius of
-`S/2 − 1` from centre gets the fill — so it is resolution-independent and carries no bitmap asset.
-Everything else on screen is Windows' corner language (its menu radius, its flyout radius) and is
-untouched.
+Two silhouettes, one lineage. The disc: the perfect circle, generated mathematically — every pixel
+inside a radius of `S/2 − 1` from centre gets the fill — drawn at runtime in `src/main.rs`. The app
+icon: the same disc centred inside a squircle plate, drawn by the same kind of math at *build* time
+in `build.rs`, which emits the `.ico` (16–256px) and compiles it into the binary as a resource — so
+like the tray disc, the mark carries no committed bitmap; the pixels exist only in the built binary.
+The plate is the disc's frame, never a rival mark. Everything else on screen is Windows' corner
+language (its menu radius, its flyout radius) and is untouched.
+
 
 ## Components
 
@@ -111,6 +144,16 @@ never shown in Alt-Tab.
 the disc is fixed regardless of state.
 **Constraint:** must stay legible at flyout scale — a flat high-contrast fill was chosen over a
 detailed glyph for exactly this reason.
+
+**App Icon** (the disc on a plate)
+The mark Windows shows wherever the product is named rather than running: the Start menu, the
+taskbar while running, Explorer, the uninstaller entry, the setup program itself. A squircle plate
+of Appliance Charcoal with the Signal Sky disc centred — disc diameter = 50 % of the tile, plate at
+82 %, corner radius 22.3 % of plate width. Drawn by `build.rs` into a 5-size `.ico` embedded as a PE
+resource; the installer takes the same `.ico` from `target\` (gitignored). It is the only place the
+disc appears on a plate, and the only place it is not drawn live.
+**Constraint:** never shown inside the app — there is no app to show it in. It must survive a
+16×16 tile on a background of unknown color, which is the plate's whole reason to exist.
 
 **Tray Menu** (native, `muda`/`tray-icon`)
 The app's only interactive surface, built once at startup and never rebuilt. `Off` first and always
@@ -131,6 +174,9 @@ checked".
 glance inside a flyout.
 
 **Do** treat Windows' chrome as the design system's foundation and stay silent about it.
+
+**Do** keep the app icon the same mark as the tray disc — the disc, on a plate — and keep the plate
+neutral. The moment the plate takes on a hue of its own, the product has two colours.
 
 **Do** let fades do the expressing: 1.5 s in, 1.0 s out, 1.0 s crossfade, 0.6 s to quit. They are
 the product's motion.

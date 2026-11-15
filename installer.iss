@@ -12,6 +12,7 @@ OutputDir=target
 OutputBaseFilename=NoiseGen-Setup
 Compression=lzma2
 SolidCompression=yes
+SetupIconFile=target\noisegen.ico
 UninstallDisplayIcon={app}\noisegen.exe
 
 [Files]

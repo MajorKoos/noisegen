@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adaptive;
 mod startup;
 
 use std::cell::RefCell;
@@ -11,6 +12,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use fundsp::prelude::*;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+use crate::adaptive::{Gains, Shaper, SHAPED_TRIMS};
 
 /// Menu order: index 0 = White, 1 = Pink, 2 = Brown.
 const COLOURS: [&str; 3] = ["white", "pink", "brown"];
@@ -55,6 +58,7 @@ impl Controls {
 enum AppEvent {
     Menu(tray_icon::menu::MenuId),
     DeviceLost,
+    AdaptiveLost,
 }
 
 type Noise = fundsp::noise::Noise;
@@ -68,6 +72,12 @@ struct Generators {
     white: White,
     pink: Pink,
     brown: Brown,
+    /// The same colours through the 8-band shaping chain, used only while Adaptive is
+    /// on (or ramping to it). Kept alive beside the direct generators so the two can
+    /// crossfade — a toggle swaps noise streams, and a swap is a click (§4).
+    shaper: Shaper,
+    /// Direct→shaped mix, ramped toward `Gains::mix_target` at the crossfade length.
+    mix: f32,
     /// Envelope state, ramped per sample toward each slot's target.
     env: [f32; 3],
 }
@@ -97,16 +107,26 @@ fn main() {
     );
     let quit = MenuItem::with_id("quit", "Quit", true, None);
 
+    // Graceful absence: no mic at startup means no item at all — the menu is the
+    // product, and a dead item on it is a window we refuse to open (ADAPTIVE.md).
+    let adaptive = cpal::default_host()
+        .default_input_device()
+        .map(|_| CheckMenuItem::with_id("adaptive", "Adaptive", true, false, None));
+
     menu.append(&off).unwrap();
     menu.append(&PredefinedMenuItem::separator()).unwrap();
     for c in &colours {
         menu.append(c).unwrap();
+    }
+    if let Some(a) = &adaptive {
+        menu.append(a).unwrap();
     }
     menu.append(&PredefinedMenuItem::separator()).unwrap();
     menu.append(&start_at_login).unwrap();
     menu.append(&quit).unwrap();
 
     let controls = Arc::new(Controls::default());
+    let gains = Arc::new(Gains::new());
 
     // Register before the tray exists so no early click is dropped. Menu events arrive
     // on tray-icon's own message thread; funnel them onto the event loop.
@@ -134,14 +154,17 @@ fn main() {
         }
     };
 
-    let stream = build_stream(&controls, &proxy);
+    let stream = build_stream(&controls, &gains, &proxy);
     let mut app = App {
         controls,
+        gains,
         tray: tray.take(),
         stream,
         proxy,
         off: off.clone(),
         colours: colours.clone(),
+        adaptive,
+        adaptive_stream: None,
         start_at_login,
         current: None,
         quit_at: None,
@@ -153,6 +176,7 @@ fn main() {
         match event {
             tao::event::Event::UserEvent(AppEvent::Menu(id)) => app.on_menu(&id, flow),
             tao::event::Event::UserEvent(AppEvent::DeviceLost) => app.on_device_lost(),
+            tao::event::Event::UserEvent(AppEvent::AdaptiveLost) => app.on_adaptive_lost(),
             _ => app.maybe_quit(flow),
         }
     });
@@ -160,14 +184,20 @@ fn main() {
 
 struct App {
     controls: Arc<Controls>,
+    gains: Arc<Gains>,
     tray: Option<TrayIcon>,
     stream: Option<cpal::Stream>,
+    /// The mic stream, alive only while Adaptive is checked. Dropping it releases the
+    /// device, exactly as the Off fade does for the output stream.
+    adaptive_stream: Option<cpal::Stream>,
     /// Needed to rebuild the stream when a colour is picked after Off released the device.
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     /// Menu handles. muda items are `Rc`-backed, so these drive the same native
     /// items the tray menu owns — the menu is never rebuilt, only re-checked.
     off: CheckMenuItem,
     colours: Vec<CheckMenuItem>,
+    /// `None` when no input device existed at startup, in which case there is no item.
+    adaptive: Option<CheckMenuItem>,
     start_at_login: CheckMenuItem,
     current: Option<usize>,
     quit_at: Option<Instant>,
@@ -199,6 +229,10 @@ impl App {
             self.start_at_login.set_enabled(state.is_some());
             return;
         }
+        if self.adaptive.as_ref().is_some_and(|a| id == a.id()) {
+            self.toggle_adaptive();
+            return;
+        }
         if id == "quit" {
             for i in 0..3 {
                 self.controls.set(i, 0.0, QUIT_MS as f32);
@@ -216,7 +250,7 @@ impl App {
                 // Picking after an Off means the device was released (§2: fade out,
                 // *then* stop). Re-open it before the fade-in target is armed.
                 if self.stream.is_none() {
-                    self.stream = build_stream(&self.controls, &self.proxy);
+                    self.stream = build_stream(&self.controls, &self.gains, &self.proxy);
                 }
                 self.stop_at = None;
                 self.controls.set(n, 1.0, FADE_IN_MS);
@@ -254,6 +288,26 @@ impl App {
         for (i, item) in self.colours.iter().enumerate() {
             item.set_checked(self.current == Some(i));
         }
+        // Adaptive is a second, independent axis: it qualifies whichever sound plays,
+        // so it carries its own checkmark rather than replacing the colour's.
+        if let Some(a) = &self.adaptive {
+            a.set_checked(self.adaptive_stream.is_some());
+        }
+    }
+
+    /// Flip the mic on or off. The audio path follows via `Gains`; the crossfade there
+    /// is what makes this click-free, so nothing here fades anything itself.
+    fn toggle_adaptive(&mut self) {
+        if self.adaptive_stream.is_some() {
+            self.adaptive_stream = None; // drop releases the mic
+            self.gains.set_on(false);
+        } else {
+            self.adaptive_stream = adaptive::build_input_stream(&self.gains, &self.proxy);
+            // A mic that vanished since startup leaves the item unchecked and says no
+            // more than that — the tooltip keeps naming the sound (Zero-Surface Rule).
+            self.gains.set_on(self.adaptive_stream.is_some());
+        }
+        self.sync_checks();
     }
 
     fn fade_all_out(&mut self, ms: f32) {
@@ -272,6 +326,15 @@ impl App {
         if let Some(t) = &self.tray {
             let _ = t.set_tooltip(Some("NoiseGen — no output device"));
         }
+    }
+
+    /// The whole adaptive error story: the mic went away mid-flight, so adaptation
+    /// stops and the sound keeps playing exactly as it did before the toggle. The item
+    /// unchecks; the tooltip is already telling the truth about the sound (ADAPTIVE.md).
+    fn on_adaptive_lost(&mut self) {
+        self.adaptive_stream = None;
+        self.gains.set_on(false);
+        self.sync_checks();
     }
 
     fn maybe_quit(&mut self, flow: &mut tao::event_loop::ControlFlow) {
@@ -298,6 +361,7 @@ impl App {
 /// through a per-slot equal-power envelope (§1, §4.2).
 fn build_stream(
     controls: &Arc<Controls>,
+    gains: &Arc<Gains>,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) -> Option<cpal::Stream> {
     let device = cpal::default_host().default_output_device()?;
@@ -310,6 +374,7 @@ fn build_stream(
     };
 
     let controls = controls.clone();
+    let gains = gains.clone();
     let data_fn = move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
         GENS.with(|slot| {
             let mut cell = slot.borrow_mut();
@@ -318,6 +383,8 @@ fn build_stream(
                     white: white(),
                     pink: pink::<f32>(),
                     brown: brown::<f32>(),
+                    shaper: Shaper::new(sample_rate),
+                    mix: 0.0,
                     env: [0.0; 3],
                 };
                 // Brown's 10 Hz corner is rate-dependent, so tell the node its rate.
@@ -336,22 +403,51 @@ fn build_stream(
                 level[i] = target;
             }
 
+            // The direct↔shaped mix, ramped at the crossfade length so toggling
+            // Adaptive never swaps noise streams on a step (§4).
+            let mix_target = gains.mix_target();
+            let mix_seconds = (CROSSFADE_MS / 1000.0).max(0.001) as f64;
+            let mix_step = (1.0 / (mix_seconds * sample_rate)) as f32;
+            // 8 AtomicU32 reads per *frame*, not per sample: cheap, and the gains move
+            // on a ~0.3 s time constant, so a per-sample read would buy nothing.
+            let band_gains = gains.read();
+
             for frame in data.chunks_mut(channels) {
                 for i in 0..3 {
                     // Ramp every sample, so a re-anchored target never steps (§4).
                     g.env[i] = ramp(g.env[i], level[i], step[i]);
                 }
-                let mut mixed = 0.0f32;
-                if g.env[0] > 0.0 {
-                    mixed += TRIMS[0] * g.env[0].sqrt() * g.white.get_mono();
+                g.mix = ramp(g.mix, mix_target, mix_step);
+                // Two uncorrelated paths, so the mix is equal-power (§4): at mix 0 this is
+                // byte-for-byte today's output, at 1 the shaped chain alone, and flat
+                // between — a toggle never swaps noise streams on a step.
+                let w_direct = (1.0 - g.mix).sqrt();
+                let w_shaped = g.mix.sqrt();
+                let mut direct = 0.0f32;
+                let mut shaped = 0.0f32;
+                if w_direct > 0.0 {
+                    if g.env[0] > 0.0 {
+                        direct += TRIMS[0] * g.env[0].sqrt() * g.white.get_mono();
+                    }
+                    if g.env[1] > 0.0 {
+                        direct += TRIMS[1] * g.env[1].sqrt() * g.pink.get_mono();
+                    }
+                    if g.env[2] > 0.0 {
+                        direct += TRIMS[2] * g.env[2].sqrt() * g.brown.get_mono();
+                    }
                 }
-                if g.env[1] > 0.0 {
-                    mixed += TRIMS[1] * g.env[1].sqrt() * g.pink.get_mono();
+                if w_shaped > 0.0 {
+                    if g.env[0] > 0.0 {
+                        shaped += SHAPED_TRIMS[0] * g.env[0].sqrt() * g.shaper.sample(0, &band_gains);
+                    }
+                    if g.env[1] > 0.0 {
+                        shaped += SHAPED_TRIMS[1] * g.env[1].sqrt() * g.shaper.sample(1, &band_gains);
+                    }
+                    if g.env[2] > 0.0 {
+                        shaped += SHAPED_TRIMS[2] * g.env[2].sqrt() * g.shaper.sample(2, &band_gains);
+                    }
                 }
-                if g.env[2] > 0.0 {
-                    mixed += TRIMS[2] * g.env[2].sqrt() * g.brown.get_mono();
-                }
-                frame.fill(mixed); // mono → every channel
+                frame.fill(direct * w_direct + shaped * w_shaped); // mono → every channel
             }
         });
     };

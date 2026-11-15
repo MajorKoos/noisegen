@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adaptive;
+mod settings;
 mod startup;
 
 use std::cell::RefCell;
@@ -9,11 +10,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::BufferSize;
 use fundsp::prelude::*;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::adaptive::{Gains, Shaper, SHAPED_TRIMS};
+use crate::settings::SETTINGS;
 
 /// Menu order: index 0 = White, 1 = Pink, 2 = Brown.
 const COLOURS: [&str; 3] = ["white", "pink", "brown"];
@@ -23,12 +26,6 @@ const COLOURS: [&str; 3] = ["white", "pink", "brown"];
 /// the wall-sounding colour is the quietest on the meter and needs the biggest trim.
 /// Measured values are the raw 10^((target − unity)/20), unrounded.
 const TRIMS: [f32; 3] = [0.027_160, 0.115_166, 0.355_778];
-
-/// Fade lengths in ms (VISION.md §2, DSP.md §4).
-const FADE_IN_MS: f32 = 1500.0;
-const FADE_OUT_MS: f32 = 1000.0;
-const CROSSFADE_MS: f32 = 1000.0;
-const QUIT_MS: u64 = 600;
 
 /// The only thing the UI thread hands the audio thread: a target amplitude (0..1) and
 /// how long to get there (ms) per slot. One-way, relaxed — the callback never blocks.
@@ -87,6 +84,9 @@ thread_local! {
 }
 
 fn main() {
+    // Only visible when there is a console to write to (debug builds, or the exe run
+    // from a terminal), which is exactly when the knobs are being turned.
+    eprintln!("NoiseGen: {}", SETTINGS.describe());
     let event_loop = tao::event_loop::EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -235,9 +235,9 @@ impl App {
         }
         if id == "quit" {
             for i in 0..3 {
-                self.controls.set(i, 0.0, QUIT_MS as f32);
+                self.controls.set(i, 0.0, SETTINGS.quit_ms as f32);
             }
-            let at = Instant::now() + Duration::from_millis(QUIT_MS);
+            let at = Instant::now() + Duration::from_millis(SETTINGS.quit_ms);
             self.quit_at = Some(at);
             *flow = tao::event_loop::ControlFlow::WaitUntil(at);
             return;
@@ -245,7 +245,7 @@ impl App {
 
         let picked = COLOURS.iter().position(|c| id == *c);
         match (self.current, picked) {
-            (Some(_), None) => self.fade_all_out(FADE_OUT_MS),
+            (Some(_), None) => self.fade_all_out(SETTINGS.fade_out_ms),
             (None, Some(n)) => {
                 // Picking after an Off means the device was released (§2: fade out,
                 // *then* stop). Re-open it before the fade-in target is armed.
@@ -253,13 +253,13 @@ impl App {
                     self.stream = build_stream(&self.controls, &self.gains, &self.proxy);
                 }
                 self.stop_at = None;
-                self.controls.set(n, 1.0, FADE_IN_MS);
+                self.controls.set(n, 1.0, SETTINGS.fade_in_ms);
             }
             (Some(old), Some(new)) if old != new => {
                 // Equal-power crossfade: both slots ramp over the same window, and the
                 // callback applies sqrt, so total power stays flat through the switch.
-                self.controls.set(old, 0.0, CROSSFADE_MS);
-                self.controls.set(new, 1.0, CROSSFADE_MS);
+                self.controls.set(old, 0.0, SETTINGS.crossfade_ms);
+                self.controls.set(new, 1.0, SETTINGS.crossfade_ms);
             }
             _ => {}
         }
@@ -302,7 +302,8 @@ impl App {
             self.adaptive_stream = None; // drop releases the mic
             self.gains.set_on(false);
         } else {
-            self.adaptive_stream = adaptive::build_input_stream(&self.gains, &self.proxy);
+            self.adaptive_stream =
+                adaptive::build_input_stream(&self.gains, &self.proxy, SETTINGS.tuning);
             // A mic that vanished since startup leaves the item unchecked and says no
             // more than that — the tooltip keeps naming the sound (Zero-Surface Rule).
             self.gains.set_on(self.adaptive_stream.is_some());
@@ -366,7 +367,20 @@ fn build_stream(
 ) -> Option<cpal::Stream> {
     let device = cpal::default_host().default_output_device()?;
     let config = device.default_output_config().ok()?;
+    let mut stream_config = config.config();
+    // How far behind the DAC we are allowed to queue, which is how long a late
+    // wake-up can be absorbed before the DAC runs dry. `BufferSize::Default` asks for
+    // the device period; measured on a Modi 3 (48 kHz, advertising 480 frames only),
+    // that handed back at most 1056 frames in one callback — 22 ms of catch-up — and
+    // asking for 4096 was accepted and handed back 4096, i.e. 85 ms. In shared mode a
+    // larger request cannot shorten the callback period (cpal wasapi/device.rs:847),
+    // so it costs latency a masking noise does not need and buys only slack.
+    let ring_frames = SETTINGS.ring_frames;
+    if ring_frames > 0 {
+        stream_config.buffer_size = BufferSize::Fixed(ring_frames);
+    }
     let sample_rate = config.sample_rate() as f64;
+    let crossfade_ms = SETTINGS.crossfade_ms;
     let channels = if config.channels() == 0 {
         1
     } else {
@@ -406,7 +420,7 @@ fn build_stream(
             // The direct↔shaped mix, ramped at the crossfade length so toggling
             // Adaptive never swaps noise streams on a step (§4).
             let mix_target = gains.mix_target();
-            let mix_seconds = (CROSSFADE_MS / 1000.0).max(0.001) as f64;
+            let mix_seconds = (crossfade_ms / 1000.0).max(0.001) as f64;
             let mix_step = (1.0 / (mix_seconds * sample_rate)) as f32;
             // 8 AtomicU32 reads per *frame*, not per sample: cheap, and the gains move
             // on a ~0.3 s time constant, so a per-sample read would buy nothing.
@@ -473,7 +487,7 @@ fn build_stream(
     };
 
     let stream = device
-        .build_output_stream::<f32, _, _>(config.config(), data_fn, err_fn, None)
+        .build_output_stream::<f32, _, _>(stream_config, data_fn, err_fn, None)
         .ok()?;
     stream.play().ok()?; // cpal ≥0.18 hands back a paused stream — skip this and it is silent forever.
     Some(stream)

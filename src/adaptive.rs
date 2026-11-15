@@ -14,19 +14,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use fundsp::prelude::*;
 use tao::event_loop::EventLoopProxy;
 
+use crate::settings::Tuning;
 use crate::AppEvent;
 
 /// NightMasker's octave set, 63 Hz–8 kHz (docs/ADAPTIVE.md).
 pub const BANDS: [f32; 8] = [63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];
 pub const Q: f32 = 1.414;
-
-/// Seconds of listening before adaptation starts. The floor is captured while the
-/// static colour already plays, so our own output sits *inside* the floor and the
-/// adaptation can never pump itself (ADAPTIVE.md, trap 5).
-pub const CALIBRATION_SECS: f32 = 3.0;
-
-/// Hard per-band cap, chosen to fit the existing true-peak guard.
-pub const MAX_BOOST_DB: f32 = 6.0;
 
 /// The trim for the *shaped* chain that lands it on the same −33 LUFS as the direct
 /// generator (§5). Eight bandpass Svf stages off a noise source do not sum to the
@@ -34,18 +27,24 @@ pub const MAX_BOOST_DB: f32 = 6.0;
 /// hand-measured-constant move as `TRIMS`, kept honest by `shaped_chain_matches_direct`.
 pub const SHAPED_TRIMS: [f32; 3] = [0.033_225, 0.116_436, 0.349_506];
 
-/// adaptive-white-noise's asymmetric law: react fast, relax slowly, so the sound
-/// leans toward the room without fluttering at ~1 Hz.
-const ATTACK_SECS: f32 = 0.3;
-const RELEASE_SECS: f32 = 3.0;
-
-/// Boost a band gets for a room level `rms` measured against its calibrated `floor`:
-/// the excess over the floor in dB, clamped to no cut and to the +6 dB cap.
-pub fn boost_db(rms: f32, floor: f32) -> f32 {
+/// The floor a band must be beaten by before the law reacts at all, in dB over its
+/// own calibrated floor. The floor is captured *with our sound already playing*, so
+/// unlike NightMasker — which subtracts its own contribution and gates against the
+/// bare room — a gate here is measured over our own masking level: deliberately
+/// conservative, and `NOISEGEN_GATE_DB=0` restores a gate-less law.
+///
+/// The gate is subtracted rather than used as a bare switch. NightMasker's 14 dB
+/// over a bare-room floor and our +6 dB cap over our own output cannot both be
+/// literal copies: switching on at +14 and clamping at +6 would leave no response
+/// in between, so a band would be silent then pinned. Subtracting makes the law
+/// dead below the floor+gate, then rise 1 dB per dB to the cap — and at gate 0 it
+/// is exactly the law this module shipped with.
+fn target_db(rms: f32, floor: f32, t: &Tuning) -> f32 {
     if rms <= 0.0 || floor <= 0.0 {
         return 0.0;
     }
-    (20.0 * (rms / floor).log10()).clamp(0.0, MAX_BOOST_DB)
+    let excess = 20.0f32 * (rms / floor).log10();
+    (excess - t.gate_db).clamp(0.0, t.max_boost_db)
 }
 
 /// One-pole move of `current` toward `target` over `dt` seconds.
@@ -66,23 +65,23 @@ impl Band {
         Band { energy: 0.0, span: 0.0, floor: 0.0, gain_db: 0.0 }
     }
 
-    fn calibrated(&self) -> bool {
+    fn calibrated(&self, t: &Tuning) -> bool {
         // `dt` arrives as a float, so 300 windows of 0.01 s sum to 2.9999998. The
         // window is a threshold, not an identity.
-        self.span >= CALIBRATION_SECS - 1e-4
+        self.span >= t.calibration_secs - 1e-4
     }
 
-    fn observe(&mut self, rms: f32, dt: f32) -> f32 {
-        if !self.calibrated() {
+    fn observe(&mut self, rms: f32, dt: f32, t: &Tuning) -> f32 {
+        if !self.calibrated(t) {
             self.energy += rms * rms * dt;
             self.span += dt;
-            if self.calibrated() {
+            if self.calibrated(t) {
                 self.floor = (self.energy / self.span).sqrt();
             }
             return 1.0;
         }
-        let target = boost_db(rms, self.floor);
-        let tau = if target > self.gain_db { ATTACK_SECS } else { RELEASE_SECS };
+        let target = target_db(rms, self.floor, t);
+        let tau = if target > self.gain_db { t.attack_secs } else { t.release_secs };
         self.gain_db = smooth(self.gain_db, target, dt, tau);
         10.0f32.powf(self.gain_db / 20.0) // dB of band amplitude → linear gain
     }
@@ -102,15 +101,15 @@ impl Adapt {
 
     /// Test-only: the sound must stay static until every band has a floor.
     #[cfg(test)]
-    pub fn ready(&self) -> bool {
-        self.bands.iter().all(Band::calibrated)
+    pub fn ready(&self, t: &Tuning) -> bool {
+        self.bands.iter().all(|b| b.calibrated(t))
     }
 
     /// `rms[b]` is the band's mic RMS over the last `dt` seconds.
-    pub fn observe(&mut self, rms: &[f32; 8], dt: f32) -> [f32; 8] {
+    pub fn observe(&mut self, rms: &[f32; 8], dt: f32, t: &Tuning) -> [f32; 8] {
         let mut gains = [1.0f32; 8];
         for b in 0..8 {
-            gains[b] = self.bands[b].observe(rms[b], dt);
+            gains[b] = self.bands[b].observe(rms[b], dt, t);
         }
         gains
     }
@@ -229,6 +228,7 @@ thread_local! {
 pub fn build_input_stream(
     gains: &Arc<Gains>,
     proxy: &EventLoopProxy<AppEvent>,
+    tuning: Tuning,
 ) -> Option<cpal::Stream> {
     let device = cpal::default_host().default_input_device()?;
     let config = device.default_input_config().ok()?;
@@ -264,7 +264,7 @@ pub fn build_input_stream(
             for i in 0..8 {
                 rms[i] = a.sumsq[i].sqrt() * inv;
             }
-            let published = a.adapt.observe(&rms, frames as f32 / rate as f32);
+            let published = a.adapt.observe(&rms, frames as f32 / rate as f32, &tuning);
             for i in 0..8 {
                 gains.set_band(i, published[i]);
             }
@@ -306,71 +306,115 @@ mod tests {
     const DT: f32 = 0.01; // one analysis window
     const GAIN_CAP: f32 = 3.981_071_7; // 10^(6/20)
 
+    /// The pre-centralization law: fast attack, 3 s release, no gate. The law's
+    /// shape is tested against this so a default change never hides a law change;
+    /// the gate gets its own test.
+    fn open() -> Tuning {
+        Tuning {
+            calibration_secs: 3.0,
+            attack_secs: 0.3,
+            release_secs: 3.0,
+            max_boost_db: 6.0,
+            gate_db: 0.0,
+        }
+    }
+
     /// `n` windows of `rms`, then the published gains.
-    fn feed(adapt: &mut Adapt, rms: f32, n: usize) -> [f32; 8] {
+    fn feed(adapt: &mut Adapt, rms: f32, n: usize, t: &Tuning) -> [f32; 8] {
         let mut gains = [1.0; 8];
         for _ in 0..n {
-            gains = adapt.observe(&[rms; 8], DT);
+            gains = adapt.observe(&[rms; 8], DT, t);
         }
         gains
     }
 
     #[test]
-    fn boost_maps_excess_and_caps() {
-        assert_eq!(boost_db(1.0, 1.0), 0.0, "at the floor, no change");
-        assert_eq!(boost_db(0.5, 1.0), 0.0, "below the floor, never a cut");
+    fn target_maps_excess_and_caps() {
+        let t = open();
+        assert_eq!(target_db(1.0, 1.0, &t), 0.0, "at the floor, no change");
+        assert_eq!(target_db(0.5, 1.0, &t), 0.0, "below the floor, never a cut");
         // +6.02 dB excess clamps to the cap; a dead floor can't divide.
-        assert_eq!(boost_db(2.0, 1.0), MAX_BOOST_DB);
-        assert_eq!(boost_db(0.0, 0.0), 0.0);
-        assert_eq!(boost_db(1.0, 0.0), 0.0);
+        assert_eq!(target_db(2.0, 1.0, &t), t.max_boost_db);
+        assert_eq!(target_db(0.0, 0.0, &t), 0.0);
+        assert_eq!(target_db(1.0, 0.0, &t), 0.0);
         let mut prev = f32::NEG_INFINITY;
         for e in 0..40 {
-            let db = boost_db((1.0 + e as f32 * 0.01).powi(10), 1.0);
+            let db = target_db((1.0 + e as f32 * 0.01).powi(10), 1.0, &t);
             assert!(db >= prev, "mapping must be monotonic in the excess");
-            assert!((0.0..=MAX_BOOST_DB).contains(&db), "{db} dB outside the cap");
+            assert!((0.0..=t.max_boost_db).contains(&db), "{db} dB outside the cap");
             prev = db;
         }
     }
 
     #[test]
+    fn the_gate_ignores_bands_under_its_margin() {
+        // NightMasker's rule: below floor + gate, the band holds its floor; from
+        // there the response is continuous (no step when a band crosses the gate).
+        let mut t = open();
+        t.gate_db = 14.0;
+        let just_under = 10f32.powf(13.99 / 20.0);
+        let just_over = 10f32.powf(14.01 / 20.0);
+        assert_eq!(target_db(just_under, 1.0, &t), 0.0);
+        assert!(target_db(just_over, 1.0, &t) < 0.1, "gate crossing must not step");
+        assert_eq!(target_db(10.0, 1.0, &t), t.max_boost_db, "gate does not dilute the cap");
+        // The gain actually follows the gate: a room 10 dB over the floor stays at
+        // unity with a 14 dB gate and lifts without one. Calibrate quiet first — a
+        // constant feed would otherwise make the loud level itself the floor.
+        let mut gated = Adapt::new();
+        feed(&mut gated, 1.0, (t.calibration_secs / DT) as usize, &t);
+        let gains = feed(&mut gated, 3.162, (1.0 / DT) as usize, &t);
+        assert_eq!(gains, [1.0; 8], "10 dB over a 14 dB floor is silence to the law");
+        let mut open_law = Adapt::new();
+        feed(&mut open_law, 1.0, (open().calibration_secs / DT) as usize, &open());
+        let lifted = feed(&mut open_law, 3.162, (1.0 / DT) as usize, &open());
+        assert!(
+            lifted[0] > 1.5,
+            "without the gate the same room must lift the band: {lifted:?}"
+        );
+    }
+
+    #[test]
     fn calibration_happens_first() {
+        let t = open();
         let mut adapt = Adapt::new();
-        feed(&mut adapt, 1.0, ((CALIBRATION_SECS / DT) as usize) - 1);
-        assert!(!adapt.ready(), "calibration must last the full window");
+        feed(&mut adapt, 1.0, ((t.calibration_secs / DT) as usize) - 1, &t);
+        assert!(!adapt.ready(&t), "calibration must last the full window");
         // During calibration the sound is untouched: static, gains at unity.
-        assert_eq!(feed(&mut adapt, 8.0, 1), [1.0; 8]);
-        assert!(adapt.ready());
+        assert_eq!(feed(&mut adapt, 8.0, 1, &t), [1.0; 8]);
+        assert!(adapt.ready(&t));
     }
 
     #[test]
     fn gains_rise_fast_and_fall_slow() {
         // The law smooths in dB, so assert in dB: one time constant covers 63 % of the
         // distance to the target.
+        let t = open();
         let db = |g: f32| 20.0f32 * g.log10();
         let mut adapt = Adapt::new();
-        feed(&mut adapt, 1.0, (CALIBRATION_SECS / DT) as usize);
-        assert!(adapt.ready());
+        feed(&mut adapt, 1.0, (t.calibration_secs / DT) as usize, &t);
+        assert!(adapt.ready(&t));
         // One 0.3 s attack constant toward a capped 6 dB excess → ~3.8 dB.
-        let rising = feed(&mut adapt, 8.0, (ATTACK_SECS / DT) as usize);
+        let rising = feed(&mut adapt, 8.0, (t.attack_secs / DT) as usize, &t);
         assert!(db(rising[0]) > 3.5, "after 0.3 s up: {:.2} dB", db(rising[0]));
         assert!(rising.iter().all(|&g| g <= GAIN_CAP + 1e-4), "cap breached: {rising:?}");
         // Back to the floor: over the same 0.3 s window a 3 s release keeps 90 % of the
         // gain, where the attack had moved 63 % of the way.
-        let holding = feed(&mut adapt, 1.0, (ATTACK_SECS / DT) as usize);
+        let holding = feed(&mut adapt, 1.0, (t.attack_secs / DT) as usize, &t);
         assert!(db(holding[0]) > 3.0, "release must lag the attack: {:.2} dB", db(holding[0]));
         // Three release constants later it is essentially quiet.
-        let falling = feed(&mut adapt, 1.0, (3.0 * RELEASE_SECS / DT) as usize);
+        let falling = feed(&mut adapt, 1.0, (3.0 * t.release_secs / DT) as usize, &t);
         assert!(db(falling[0]) < 0.2, "after 9 s down: {:.2} dB", db(falling[0]));
     }
 
     #[test]
     fn gains_are_monotonic_in_room_level() {
+        let t = open();
         let mut prev = 0.0;
         for step in 0..6 {
             let mut adapt = Adapt::new();
-            feed(&mut adapt, 1.0, (CALIBRATION_SECS / DT) as usize);
+            feed(&mut adapt, 1.0, (t.calibration_secs / DT) as usize, &t);
             let loud = 2.0f32.powi(step);
-            let gains = feed(&mut adapt, loud, (1.0 / DT) as usize);
+            let gains = feed(&mut adapt, loud, (1.0 / DT) as usize, &t);
             assert!(gains[0] >= prev - 1e-4, "a louder band must not gain less");
             prev = gains[0];
         }

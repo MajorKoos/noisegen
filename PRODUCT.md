@@ -52,7 +52,7 @@ will — that is a standing non-goal, and the distinction is load-bearing.
 The repository's own documents are the source of truth and must be read before changing anything:
 `docs/VISION.md` (scope, architecture, the cut list, the open questions) and `docs/DSP.md` (the
 generators, the level-match rule, the tests). `DESIGN.md` records the visual system. The product's
-entire interface is one native menu — `Off`, `White`, `Pink`, `Brown`, `Quit` — plus an icon
+entire interface is one native menu — `Off`, `White`, `Pink`, `Brown`, `Quit`, `Adaptive` (present only while an input device exists), and `Start Windows` — plus an icon
 tooltip that carries state (`NoiseGen — Pink`).
 
 ## Inclusion and Constraints
@@ -72,7 +72,7 @@ tooltip that carries state (`NoiseGen — Pink`).
 - **Undecided, deliberately:** the licence is open between MIT/Apache-2.0 and proprietary
   (VISION §10.3); the settled product id/paths are undefined because no config is persisted at all
   (VISION §10.2). Neither is blocking while the user is one person and nothing is distributed.
-- **Label copy is fixed:** sentence-case `Off / White / Pink / Brown / Quit`, em-dash in the
+- **Label copy is fixed:** sentence-case `Off / White / Pink / Brown / Quit / Adaptive / Start Windows`, em-dash in the
   tooltip, no other punctuation, no `None` (settled toward `Off`).
 
 ## Voice & Identity Commitments
@@ -103,7 +103,7 @@ user. There is no audience and no distribution.
 ## Strategy
 
 - **The job is to disappear.** Success is a full day of the user not thinking about NoiseGen. Every
-  decision that adds surface area — a dialog, a window, a tooltip that nags, a fifth menu item — is a
+  decision that adds surface area — a dialog, a window, a tooltip that nags, a menu item beyond the roadmap — is a
   regression against the actual goal, so "more" is almost always wrong and "nothing" is the default.
 - **Correctness is measured by surviving contact with one real day.** A bug earns a fix when the
   author hits it; the same bar that stopped speculative error handling and speculative rebuild
@@ -116,7 +116,7 @@ user. There is no audience and no distribution.
 ## Accessibility & Inclusion
 
 No product-specific accessibility requirement has been established. Two facts worth preserving:
-state is conveyed **visually** (tooltip + the menu's single checkmark) and not audibly, which is
+state is conveyed **visually** (tooltip + the menu's checkmarks) and not audibly, which is
 acceptable for this use; and the icon must stay named and fully operable inside the Windows 11
 notification-overflow flyout, since that is where Windows parks it and the product will not nag the
 user to pin it. There is no motion to accommodate because there is no window — the product's motion

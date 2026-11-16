@@ -107,7 +107,7 @@ are the OS's decision.
 
 **Zero-Surface Rule.** No window, panel, dialog, balloon or toast may be opened — including on
 first run and including on error. State is communicated only through the icon, its tooltip and the
-menu's single checkmark.
+menu's checkmarks.
 
 ## Elevation & Depth
 
@@ -157,9 +157,9 @@ disc appears on a plate, and the only place it is not drawn live.
 
 **Tray Menu** (native, `muda`/`tray-icon`)
 The app's only interactive surface, built once at startup and never rebuilt. `Off` first and always
-enabled, a separator, the three sounds, a separator, `Quit`. Left click and right click open the same
+enabled, a separator, the three sounds, `Adaptive` (present only while an input device exists), a separator, `Start Windows`, `Quit`. Left click and right click open the same
 menu.
-**State:** exactly one radio checkmark, and it is always the truth — selection calls `set_checked` on
+**State:** exactly one checkmark among `Off` and the three sounds, and it is always the truth — `Adaptive` and `Start Windows` keep independent checkmarks — selection calls `set_checked` on
 two items rather than rebuilding the menu.
 **Constraint:** no item may open a window or a submenu. The menu's item count is the roadmap.
 

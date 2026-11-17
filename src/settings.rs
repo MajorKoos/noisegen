@@ -66,9 +66,19 @@ impl Settings {
     fn read(lookup: &impl Fn(&str) -> Option<String>) -> Self {
         Settings {
             tuning: Tuning {
-                calibration_secs: num(lookup, "CALIBRATION_SECS", NIGHTMASKER.calibration_secs, 0.05..=60.0),
+                calibration_secs: num(
+                    lookup,
+                    "CALIBRATION_SECS",
+                    NIGHTMASKER.calibration_secs,
+                    0.05..=60.0,
+                ),
                 attack_secs: num(lookup, "ATTACK_SECS", NIGHTMASKER.attack_secs, 0.01..=60.0),
-                release_secs: num(lookup, "RELEASE_SECS", NIGHTMASKER.release_secs, 0.01..=120.0),
+                release_secs: num(
+                    lookup,
+                    "RELEASE_SECS",
+                    NIGHTMASKER.release_secs,
+                    0.01..=120.0,
+                ),
                 max_boost_db: num(lookup, "MAX_BOOST_DB", NIGHTMASKER.max_boost_db, 0.0..=24.0),
                 gate_db: num(lookup, "GATE_DB", NIGHTMASKER.gate_db, 0.0..=40.0),
             },
@@ -104,7 +114,12 @@ pub static SETTINGS: LazyLock<Settings> =
 
 /// A value, or the default if the variable is absent, unparseable, NaN, or outside
 /// the range that still means what the name says.
-fn num<T>(lookup: &impl Fn(&str) -> Option<String>, key: &str, default: T, range: std::ops::RangeInclusive<T>) -> T
+fn num<T>(
+    lookup: &impl Fn(&str) -> Option<String>,
+    key: &str,
+    default: T,
+    range: std::ops::RangeInclusive<T>,
+) -> T
 where
     T: FromStr + PartialOrd + Copy,
 {
@@ -139,7 +154,10 @@ mod tests {
     fn variables_override_only_themselves() {
         let s = loaded(&[("NOISEGEN_RELEASE_SECS", "3"), ("NOISEGEN_GATE_DB", "0")]);
         assert_eq!(s.tuning.release_secs, 3.0);
-        assert_eq!(s.tuning.gate_db, 0.0, "a closed gate is a choice, not a typo");
+        assert_eq!(
+            s.tuning.gate_db, 0.0,
+            "a closed gate is a choice, not a typo"
+        );
         assert_eq!(s.tuning.attack_secs, NIGHTMASKER.attack_secs);
         assert_eq!(s.tuning.calibration_secs, NIGHTMASKER.calibration_secs);
     }
@@ -154,7 +172,10 @@ mod tests {
             ("NOISEGEN_FADE_IN_MS", "0"),
         ]);
         assert_eq!(s.tuning.attack_secs, NIGHTMASKER.attack_secs);
-        assert_eq!(s.tuning.release_secs, NIGHTMASKER.release_secs, "NaN must not reach exp()");
+        assert_eq!(
+            s.tuning.release_secs, NIGHTMASKER.release_secs,
+            "NaN must not reach exp()"
+        );
         assert_eq!(s.tuning.calibration_secs, NIGHTMASKER.calibration_secs);
         assert_eq!(s.ring_frames, 4096);
         assert_eq!(s.fade_in_ms, 1500.0, "a 0 ms fade is the click §4 forbids");
@@ -162,8 +183,14 @@ mod tests {
 
     #[test]
     fn whitespace_and_namespaced_keys_tolerated() {
-        let s = loaded(&[("NOISEGEN_MAX_BOOST_DB", " 4.5 "), ("SOMEONE_ELSES_GATE_DB", "1")]);
+        let s = loaded(&[
+            ("NOISEGEN_MAX_BOOST_DB", " 4.5 "),
+            ("SOMEONE_ELSES_GATE_DB", "1"),
+        ]);
         assert_eq!(s.tuning.max_boost_db, 4.5);
-        assert_eq!(s.tuning.gate_db, NIGHTMASKER.gate_db, "only our prefix is ours");
+        assert_eq!(
+            s.tuning.gate_db, NIGHTMASKER.gate_db,
+            "only our prefix is ours"
+        );
     }
 }

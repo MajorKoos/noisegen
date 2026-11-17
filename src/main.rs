@@ -476,13 +476,16 @@ fn build_stream(
                 }
                 if w_shaped > 0.0 {
                     if g.env[0] > 0.0 {
-                        shaped += SHAPED_TRIMS[0] * g.env[0].sqrt() * g.shaper.sample(0, &band_gains);
+                        shaped +=
+                            SHAPED_TRIMS[0] * g.env[0].sqrt() * g.shaper.sample(0, &band_gains);
                     }
                     if g.env[1] > 0.0 {
-                        shaped += SHAPED_TRIMS[1] * g.env[1].sqrt() * g.shaper.sample(1, &band_gains);
+                        shaped +=
+                            SHAPED_TRIMS[1] * g.env[1].sqrt() * g.shaper.sample(1, &band_gains);
                     }
                     if g.env[2] > 0.0 {
-                        shaped += SHAPED_TRIMS[2] * g.env[2].sqrt() * g.shaper.sample(2, &band_gains);
+                        shaped +=
+                            SHAPED_TRIMS[2] * g.env[2].sqrt() * g.shaper.sample(2, &band_gains);
                     }
                 }
                 frame.fill(direct * w_direct + shaped * w_shaped); // mono → every channel

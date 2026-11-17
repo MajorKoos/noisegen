@@ -45,7 +45,9 @@ fn main() {
     match find_rc() {
         Some(rc_exe) => match compile_res(&rc_exe, &out) {
             Ok(res) => println!("cargo:rustc-link-arg-bins={}", res.display()),
-            Err(e) => println!("cargo:warning=resource compile failed: {e}; building without the app icon"),
+            Err(e) => println!(
+                "cargo:warning=resource compile failed: {e}; building without the app icon"
+            ),
         },
         None => println!(
             "cargo:warning=rc.exe not found (set RC_EXE or install the Windows SDK); \
@@ -63,7 +65,10 @@ fn find_rc() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let (Ok(dir), Ok(ver)) = (std::env::var("WindowsSdkDir"), std::env::var("WindowsSDKVersion")) {
+    if let (Ok(dir), Ok(ver)) = (
+        std::env::var("WindowsSdkDir"),
+        std::env::var("WindowsSDKVersion"),
+    ) {
         let p = Path::new(&dir).join(&ver).join("x64").join("rc.exe");
         if p.exists() {
             return Some(p);
@@ -75,10 +80,18 @@ fn find_rc() -> Option<PathBuf> {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let mut it = name.split('.');
-            let (Some(maj), Some(min), Some(_)) = (it.next(), it.next(), it.next()) else { continue };
-            let (Ok(maj), Ok(min)) = (maj.parse::<u32>(), min.parse::<u32>()) else { continue };
+            let (Some(maj), Some(min), Some(_)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let (Ok(maj), Ok(min)) = (maj.parse::<u32>(), min.parse::<u32>()) else {
+                continue;
+            };
             let p = e.path().join("x64").join("rc.exe");
-            if p.exists() && best.as_ref().is_none_or(|(bmaj, bmin, _)| (maj, min) > (*bmaj, *bmin)) {
+            if p.exists()
+                && best
+                    .as_ref()
+                    .is_none_or(|(bmaj, bmin, _)| (maj, min) > (*bmaj, *bmin))
+            {
                 best = Some((maj, min, p));
             }
         }
@@ -193,5 +206,8 @@ fn over(fg: [u8; 3], af: f32, bg: [u8; 3], ab: f32) -> ([u8; 3], f32) {
         return ([0, 0, 0], 0.0);
     }
     let chan = |f: u8, b: u8| ((af * f as f32 + (1.0 - af) * ab * b as f32) / a).round() as u8;
-    ([chan(fg[0], bg[0]), chan(fg[1], bg[1]), chan(fg[2], bg[2])], a)
+    (
+        [chan(fg[0], bg[0]), chan(fg[1], bg[1]), chan(fg[2], bg[2])],
+        a,
+    )
 }

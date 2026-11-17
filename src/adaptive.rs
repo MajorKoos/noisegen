@@ -62,7 +62,12 @@ struct Band {
 
 impl Band {
     fn new() -> Self {
-        Band { energy: 0.0, span: 0.0, floor: 0.0, gain_db: 0.0 }
+        Band {
+            energy: 0.0,
+            span: 0.0,
+            floor: 0.0,
+            gain_db: 0.0,
+        }
     }
 
     fn calibrated(&self, t: &Tuning) -> bool {
@@ -81,7 +86,11 @@ impl Band {
             return 1.0;
         }
         let target = target_db(rms, self.floor, t);
-        let tau = if target > self.gain_db { t.attack_secs } else { t.release_secs };
+        let tau = if target > self.gain_db {
+            t.attack_secs
+        } else {
+            t.release_secs
+        };
         self.gain_db = smooth(self.gain_db, target, dt, tau);
         10.0f32.powf(self.gain_db / 20.0) // dB of band amplitude → linear gain
     }
@@ -96,7 +105,9 @@ pub struct Adapt {
 
 impl Adapt {
     pub fn new() -> Self {
-        Adapt { bands: std::array::from_fn(|_| Band::new()) }
+        Adapt {
+            bands: std::array::from_fn(|_| Band::new()),
+        }
     }
 
     /// Test-only: the sound must stay static until every band has a floor.
@@ -137,7 +148,11 @@ impl Gains {
     /// Where the direct↔shaped mix wants to be; the output callback ramps toward it so
     /// toggling never swaps noise streams on a discontinuity (§4's forbidden click).
     pub fn mix_target(&self) -> f32 {
-        if self.on.load(Ordering::Relaxed) { 1.0 } else { 0.0 }
+        if self.on.load(Ordering::Relaxed) {
+            1.0
+        } else {
+            0.0
+        }
     }
 
     fn set_band(&self, i: usize, gain: f32) {
@@ -165,13 +180,16 @@ impl Shaper {
         let mut s = Shaper {
             bands: [
                 std::array::from_fn(|b| {
-                    Box::new(white() >> bandpass(BANDS[b]) >> bandpass(BANDS[b])) as Box<dyn AudioUnit>
+                    Box::new(white() >> bandpass(BANDS[b]) >> bandpass(BANDS[b]))
+                        as Box<dyn AudioUnit>
                 }),
                 std::array::from_fn(|b| {
-                    Box::new(pink::<f32>() >> bandpass(BANDS[b]) >> bandpass(BANDS[b])) as Box<dyn AudioUnit>
+                    Box::new(pink::<f32>() >> bandpass(BANDS[b]) >> bandpass(BANDS[b]))
+                        as Box<dyn AudioUnit>
                 }),
                 std::array::from_fn(|b| {
-                    Box::new(brown::<f32>() >> bandpass(BANDS[b]) >> bandpass(BANDS[b])) as Box<dyn AudioUnit>
+                    Box::new(brown::<f32>() >> bandpass(BANDS[b]) >> bandpass(BANDS[b]))
+                        as Box<dyn AudioUnit>
                 }),
             ],
         };
@@ -341,7 +359,10 @@ mod tests {
         for e in 0..40 {
             let db = target_db((1.0 + e as f32 * 0.01).powi(10), 1.0, &t);
             assert!(db >= prev, "mapping must be monotonic in the excess");
-            assert!((0.0..=t.max_boost_db).contains(&db), "{db} dB outside the cap");
+            assert!(
+                (0.0..=t.max_boost_db).contains(&db),
+                "{db} dB outside the cap"
+            );
             prev = db;
         }
     }
@@ -355,17 +376,32 @@ mod tests {
         let just_under = 10f32.powf(13.99 / 20.0);
         let just_over = 10f32.powf(14.01 / 20.0);
         assert_eq!(target_db(just_under, 1.0, &t), 0.0);
-        assert!(target_db(just_over, 1.0, &t) < 0.1, "gate crossing must not step");
-        assert_eq!(target_db(10.0, 1.0, &t), t.max_boost_db, "gate does not dilute the cap");
+        assert!(
+            target_db(just_over, 1.0, &t) < 0.1,
+            "gate crossing must not step"
+        );
+        assert_eq!(
+            target_db(10.0, 1.0, &t),
+            t.max_boost_db,
+            "gate does not dilute the cap"
+        );
         // The gain actually follows the gate: a room 10 dB over the floor stays at
         // unity with a 14 dB gate and lifts without one. Calibrate quiet first — a
         // constant feed would otherwise make the loud level itself the floor.
         let mut gated = Adapt::new();
         feed(&mut gated, 1.0, (t.calibration_secs / DT) as usize, &t);
         let gains = feed(&mut gated, 3.162, (1.0 / DT) as usize, &t);
-        assert_eq!(gains, [1.0; 8], "10 dB over a 14 dB floor is silence to the law");
+        assert_eq!(
+            gains, [1.0; 8],
+            "10 dB over a 14 dB floor is silence to the law"
+        );
         let mut open_law = Adapt::new();
-        feed(&mut open_law, 1.0, (open().calibration_secs / DT) as usize, &open());
+        feed(
+            &mut open_law,
+            1.0,
+            (open().calibration_secs / DT) as usize,
+            &open(),
+        );
         let lifted = feed(&mut open_law, 3.162, (1.0 / DT) as usize, &open());
         assert!(
             lifted[0] > 1.5,
@@ -377,7 +413,12 @@ mod tests {
     fn calibration_happens_first() {
         let t = open();
         let mut adapt = Adapt::new();
-        feed(&mut adapt, 1.0, ((t.calibration_secs / DT) as usize) - 1, &t);
+        feed(
+            &mut adapt,
+            1.0,
+            ((t.calibration_secs / DT) as usize) - 1,
+            &t,
+        );
         assert!(!adapt.ready(&t), "calibration must last the full window");
         // During calibration the sound is untouched: static, gains at unity.
         assert_eq!(feed(&mut adapt, 8.0, 1, &t), [1.0; 8]);
@@ -395,15 +436,30 @@ mod tests {
         assert!(adapt.ready(&t));
         // One 0.3 s attack constant toward a capped 6 dB excess → ~3.8 dB.
         let rising = feed(&mut adapt, 8.0, (t.attack_secs / DT) as usize, &t);
-        assert!(db(rising[0]) > 3.5, "after 0.3 s up: {:.2} dB", db(rising[0]));
-        assert!(rising.iter().all(|&g| g <= GAIN_CAP + 1e-4), "cap breached: {rising:?}");
+        assert!(
+            db(rising[0]) > 3.5,
+            "after 0.3 s up: {:.2} dB",
+            db(rising[0])
+        );
+        assert!(
+            rising.iter().all(|&g| g <= GAIN_CAP + 1e-4),
+            "cap breached: {rising:?}"
+        );
         // Back to the floor: over the same 0.3 s window a 3 s release keeps 90 % of the
         // gain, where the attack had moved 63 % of the way.
         let holding = feed(&mut adapt, 1.0, (t.attack_secs / DT) as usize, &t);
-        assert!(db(holding[0]) > 3.0, "release must lag the attack: {:.2} dB", db(holding[0]));
+        assert!(
+            db(holding[0]) > 3.0,
+            "release must lag the attack: {:.2} dB",
+            db(holding[0])
+        );
         // Three release constants later it is essentially quiet.
         let falling = feed(&mut adapt, 1.0, (3.0 * t.release_secs / DT) as usize, &t);
-        assert!(db(falling[0]) < 0.2, "after 9 s down: {:.2} dB", db(falling[0]));
+        assert!(
+            db(falling[0]) < 0.2,
+            "after 9 s down: {:.2} dB",
+            db(falling[0])
+        );
     }
 
     #[test]

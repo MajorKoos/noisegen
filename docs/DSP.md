@@ -85,7 +85,9 @@ We test **our** code — routing, gain, fade, determinism — not `fundsp`'s DSP
 | Level match | all three colours within **1.5 LU** of each other (`ebur128`) — catches a re-tuned filter breaking §5 |
 | Click | `max|x[n]−x[n−1]|` across fade-in/out and every colour switch stays under a reference threshold — catches an assigned gain (§4) |
 
-A plain `cargo test`. A soak run (30 min, watch RMS + memory) before shipping, by hand.
+A plain `cargo test`. Run `check.ps1` before committing: rustfmt, `clippy --all-targets -D
+warnings`, then the tests — nothing in git enforces them, so the script and the habit are
+the gate. A soak run (30 min, watch RMS + memory) before shipping, by hand.
 
 ---
 

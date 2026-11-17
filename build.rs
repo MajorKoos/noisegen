@@ -147,7 +147,7 @@ fn bmp_entry(s: u32) -> Vec<u8> {
     out.extend_from_slice(&(s as i32).to_le_bytes());
     out.extend_from_slice(&((s * 2) as i32).to_le_bytes());
     out.extend_from_slice(&[1, 0, 32, 0]);
-    out.extend_from_slice(&[0; 20]); // compression, size, x/y ppm, colours
+    out.extend_from_slice(&[0; 24]); // compression, size, x/y ppm, colours used + important
     for y in (0..s).rev() {
         for x in 0..s {
             let i = ((y * s + x) * 4) as usize;

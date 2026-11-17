@@ -1,0 +1,3 @@
+# Commits whose diff is pure reformatting; see git log --grep 'apply rustfmt'.
+# Use: git config blame.ignoreRevsFile .git-blame-ignore-revs
+e88b2baba41ca3003280ff5ebe33e012e13d184a

@@ -141,7 +141,7 @@ fn build_ico() -> Vec<u8> {
 fn bmp_entry(s: u32) -> Vec<u8> {
     let mut px = vec![0u8; (s * s * 4) as usize];
     draw(s, &mut px);
-    let row_bytes = ((s + 31) / 32 * 4) as usize;
+    let row_bytes = (s.div_ceil(32) * 4) as usize;
     let mut out = Vec::with_capacity(40 + px.len() + row_bytes * s as usize);
     out.extend_from_slice(&40u32.to_le_bytes());
     out.extend_from_slice(&(s as i32).to_le_bytes());

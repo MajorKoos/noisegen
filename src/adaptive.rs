@@ -202,8 +202,8 @@ impl Shaper {
     /// One sample of slot `i` (`COLOURS` order), shaped by `gains`.
     pub fn sample(&mut self, i: usize, gains: &[f32; 8]) -> f32 {
         let mut mixed = 0.0f32;
-        for b in 0..8 {
-            mixed += gains[b] * self.bands[i][b].get_mono();
+        for (gain, chain) in gains.iter().zip(self.bands[i].iter_mut()) {
+            mixed += gain * chain.get_mono();
         }
         mixed
     }
@@ -278,13 +278,10 @@ pub fn build_input_stream(
                 }
             }
             let inv = (1.0 / frames as f32).sqrt();
-            let mut rms = [0.0f32; 8];
-            for i in 0..8 {
-                rms[i] = a.sumsq[i].sqrt() * inv;
-            }
+            let rms = a.sumsq.map(|v| v.sqrt() * inv);
             let published = a.adapt.observe(&rms, frames as f32 / rate as f32, &tuning);
-            for i in 0..8 {
-                gains.set_band(i, published[i]);
+            for (i, gain) in published.iter().enumerate() {
+                gains.set_band(i, *gain);
             }
         });
     };
@@ -532,7 +529,7 @@ mod tests {
         let loudest = energy
             .iter()
             .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
             .unwrap()
             .0;
         assert_eq!(loudest, 4, "band energies {energy:?}");

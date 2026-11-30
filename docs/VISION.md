@@ -168,4 +168,4 @@ Volume/device/mute UI · **any window at all, including first-run or error** · 
 
 1. `Off` vs `None` label — recommend `Off`.
 2. Product name/id — `noisegen` is a repo name; the one persisted key is the last-colour selection at `HKCU\Software\NoiseGen\Colour` (per-user, `src/prefs.rs`). Anything beyond that needs a settled id and path.
-3. Licence — open (MIT/Apache-2.0) or proprietary; `cpal`/`tao` are Apache-2.0-only so their NOTICE applies either way.
+3. Licence — MIT (decided 2026-11-30); `cpal`/`tao` are Apache-2.0-only so their NOTICE applies either way.

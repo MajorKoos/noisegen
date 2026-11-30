@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adaptive;
+mod prefs;
 mod settings;
 mod startup;
 
@@ -169,11 +170,21 @@ fn main() {
         colours: colours.clone(),
         adaptive,
         adaptive_stream: None,
+        adaptive_wanted: false,
         start_at_login,
         current: None,
         quit_at: None,
         stop_at: None,
     };
+
+    // Restore the last colour before the loop starts. Adaptive is not persisted and
+    // is not restored: the mic opens only when a colour is playing and the user asks.
+    if let Some(i) = prefs::load() {
+        app.current = Some(i);
+        app.controls.set(i, 1.0, SETTINGS.fade_in_ms);
+        app.sync_checks();
+        app.refresh_tray();
+    }
 
     event_loop.run(move |event, _target, flow| {
         *flow = app.wait();
@@ -195,9 +206,12 @@ struct App {
     /// Fades and the quit wait are extended by this much so the last audio written
     /// is actually played before the stream is dropped.
     queue_ms: u64,
-    /// The mic stream, alive only while Adaptive is checked. Dropping it releases the
-    /// device, exactly as the Off fade does for the output stream.
+    /// The mic stream, alive only while Adaptive is wanted *and* a colour is playing.
+    /// Dropping it releases the device, exactly as the Off fade does for the output stream.
     adaptive_stream: Option<cpal::Stream>,
+    /// The user's intent: is Adaptive checked? This is the honest source of truth for
+    /// the checkmark; `adaptive_stream` only means the mic is actually open.
+    adaptive_wanted: bool,
     /// Needed to rebuild the stream when a colour is picked after Off released the device.
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     /// Menu handles. muda items are `Rc`-backed, so these drive the same native
@@ -211,6 +225,12 @@ struct App {
     quit_at: Option<Instant>,
     /// When an Off fade lands, drop the stream here (releases the device). §2, §5.
     stop_at: Option<Instant>,
+}
+
+/// The mic opens only while a colour is playing and the user asked for it — the one
+/// rule behind "Off is off". Factored out so the transition is testable without a mic.
+fn adaptive_should_open(wanted: bool, current: Option<usize>) -> bool {
+    wanted && current.is_some()
 }
 
 impl App {
@@ -279,8 +299,36 @@ impl App {
         if picked.is_some() {
             self.current = picked;
         }
-        self.sync_checks();
+        prefs::store(self.current);
+        self.sync_adaptive();
+        self.refresh_tray();
+        // Re-arm after the match: an Off click just set `stop_at`, and the loop computed
+        // `flow` before that, so without this the wake-up for the stop never comes.
+        *flow = self.wait();
+    }
 
+    /// The one rule for the mic: it only opens while a colour is playing and the user
+    /// asked for it. Off never has the mic open, whatever the checkmark says.
+    fn sync_adaptive(&mut self) {
+        let should = adaptive_should_open(self.adaptive_wanted, self.current);
+        if should && self.adaptive_stream.is_none() {
+            self.adaptive_stream =
+                adaptive::build_input_stream(&self.gains, &self.proxy, SETTINGS.tuning);
+            if self.adaptive_stream.is_some() {
+                self.gains.set_on(true);
+            } else {
+                // The mic is unopenable (not plugged in, busy, …): say so with an
+                // honest uncheck rather than leaving the checkmark lying.
+                self.adaptive_wanted = false;
+            }
+        } else if !should && self.adaptive_stream.is_some() {
+            self.adaptive_stream = None; // drop releases the mic
+            self.gains.set_on(false);
+        }
+        self.sync_checks();
+    }
+
+    fn refresh_tray(&self) {
         let label = match self.current {
             Some(i) => format!("NoiseGen — {}", title_case(COLOURS[i])),
             None => "NoiseGen — Off".into(),
@@ -289,9 +337,6 @@ impl App {
             let _ = t.set_tooltip(Some(&label));
             let _ = t.set_icon(Some(icon(self.current)));
         }
-        // Re-arm after the match: an Off click just set `stop_at`, and the loop computed
-        // `flow` before that, so without this the wake-up for the stop never comes.
-        *flow = self.wait();
     }
 
     /// Exactly one checkmark, always the truth — the menu's item count is the roadmap
@@ -302,26 +347,20 @@ impl App {
             item.set_checked(self.current == Some(i));
         }
         // Adaptive is a second, independent axis: it qualifies whichever sound plays,
-        // so it carries its own checkmark rather than replacing the colour's.
+        // so it carries its own checkmark rather than replacing the colour's. The
+        // checkmark is the user's intent (adaptive_wanted), not the mic's state —
+        // "checked" must never silently mean "mic is open".
         if let Some(a) = &self.adaptive {
-            a.set_checked(self.adaptive_stream.is_some());
+            a.set_checked(self.adaptive_wanted);
         }
     }
 
-    /// Flip the mic on or off. The audio path follows via `Gains`; the crossfade there
-    /// is what makes this click-free, so nothing here fades anything itself.
+    /// Flip the intent; `sync_adaptive` reconciles the mic with it. The audio path
+    /// follows via `Gains`; the crossfade there is what makes this click-free, so
+    /// nothing here fades anything itself.
     fn toggle_adaptive(&mut self) {
-        if self.adaptive_stream.is_some() {
-            self.adaptive_stream = None; // drop releases the mic
-            self.gains.set_on(false);
-        } else {
-            self.adaptive_stream =
-                adaptive::build_input_stream(&self.gains, &self.proxy, SETTINGS.tuning);
-            // A mic that vanished since startup leaves the item unchecked and says no
-            // more than that — the tooltip keeps naming the sound (Zero-Surface Rule).
-            self.gains.set_on(self.adaptive_stream.is_some());
-        }
-        self.sync_checks();
+        self.adaptive_wanted = !self.adaptive_wanted;
+        self.sync_adaptive();
     }
 
     fn fade_all_out(&mut self, ms: f32) {
@@ -350,6 +389,7 @@ impl App {
     /// unchecks; the tooltip is already telling the truth about the sound (ADAPTIVE.md).
     fn on_adaptive_lost(&mut self) {
         self.adaptive_stream = None;
+        self.adaptive_wanted = false;
         self.gains.set_on(false);
         self.sync_checks();
     }
@@ -561,6 +601,23 @@ fn icon(selected: Option<usize>) -> Icon {
         }
     }
     Icon::from_rgba(rgba, S, S).expect("32x32 rgba is a valid icon")
+}
+
+#[cfg(test)]
+mod adaptive_gate {
+    use super::*;
+
+    #[test]
+    fn mic_opens_only_with_intent_and_a_colour() {
+        // Wanted but Off: the mic stays closed, whatever the checkmark says.
+        assert!(!adaptive_should_open(true, None));
+        // Wanted and playing: open.
+        assert!(adaptive_should_open(true, Some(0)));
+        assert!(adaptive_should_open(true, Some(2)));
+        // Not wanted: never, playing or not.
+        assert!(!adaptive_should_open(false, Some(1)));
+        assert!(!adaptive_should_open(false, None));
+    }
 }
 
 /// DSP.md §5/§6 — the three colours must land on one perceived level. Render each raw

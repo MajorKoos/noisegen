@@ -27,7 +27,10 @@ var
   StartupCommand: String;
 begin
   if CurUninstallStep = usUninstall then
+  begin
     if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NoiseGen', StartupCommand) then
       if CompareText(StartupCommand, '"' + ExpandConstant('{app}\noisegen.exe') + '"') = 0 then
         RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NoiseGen');
+    RegDeleteValue(HKCU, 'Software\NoiseGen', 'Colour');
+  end;
 end;

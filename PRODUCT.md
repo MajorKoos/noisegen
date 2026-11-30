@@ -70,8 +70,9 @@ tooltip that carries state (`NoiseGen — Pink`).
   by default and needs reality to force it back in.
 - **The menu's item count *is* the roadmap.** That sentence governs all scope decisions.
 - **Undecided, deliberately:** the licence is open between MIT/Apache-2.0 and proprietary
-  (VISION §10.3); the settled product id/paths are undefined because no config is persisted at all
-  (VISION §10.2). Neither is blocking while the user is one person and nothing is distributed.
+  (VISION §10.3); the only persisted config is the last-colour selection
+  (`HKCU\Software\NoiseGen\Colour`, `src/prefs.rs`) — nothing else, so the settled product id/paths
+  question stays open (VISION §10.2). Neither is blocking while the user is one person and nothing is distributed.
 - **Label copy is fixed:** sentence-case `Off / White / Pink / Brown / Quit / Adaptive / Start Windows`, em-dash in the
   tooltip, no other punctuation, no `None` (settled toward `Off`).
 

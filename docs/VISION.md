@@ -50,7 +50,7 @@ Quit
 **No UI exists for:** volume, mute, output device, per-sound level, layers. All Windows' job.
 
 ### Zero-window guarantee
-The app has **no window at any point** — not on install, not on first run, not on error. Windows 11 parks new tray icons in the overflow flyout and there's no API to force-pin one; that's accepted. The icon is named and fully operable from inside the flyout. We do **not** open a first-run window to explain it, and the installer stays silent. On first install it plays nothing until the user picks a colour.
+The app has **no window at any point** — not on install, not on first run, not on error. Windows 11 parks new tray icons in the overflow flyout and there's no API to force-pin one; that's accepted. The icon is named and fully operable from inside the flyout. We do **not** open a first-run window to explain it, and the installer stays silent. On first install it plays nothing until the user picks a colour; on later launches it resumes the last colour (Adaptive still starts off).
 
 ---
 
@@ -167,5 +167,5 @@ Volume/device/mute UI · **any window at all, including first-run or error** · 
 ## 10. Open questions
 
 1. `Off` vs `None` label — recommend `Off`.
-2. Product name/id — `noisegen` is a repo name; if/when we persist config we need a settled id and path.
+2. Product name/id — `noisegen` is a repo name; the one persisted key is the last-colour selection at `HKCU\Software\NoiseGen\Colour` (per-user, `src/prefs.rs`). Anything beyond that needs a settled id and path.
 3. Licence — open (MIT/Apache-2.0) or proprietary; `cpal`/`tao` are Apache-2.0-only so their NOTICE applies either way.

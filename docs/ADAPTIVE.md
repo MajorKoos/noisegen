@@ -12,7 +12,7 @@ sources before coding; do not redesign what they already proved.
 What it is: one menu item, **Adaptive**. When on, the mic listens to the room and the selected
 colour's per-band gains rise to cover loud bands — masking, like the office-masking systems
 commercial buildings already ship. When off, NoiseGen is exactly what it is today. No window,
-no slider, no calibration dialog, nothing persisted, no new crate.
+no slider, no calibration dialog, no new crate; the only persisted value is the last-colour selection (`HKCU\Software\NoiseGen\Colour`, see `src/prefs.rs`).
 
 ## What we will do
 
@@ -55,8 +55,9 @@ no slider, no calibration dialog, nothing persisted, no new crate.
 - **No ML.** No DeepFilterNet/ONNX/tract (that is ClearMic's world — a mic *voice cleaner*, a
   different product, ruled out as prior art).
 - **No UI.** No window, no tray-popover slider, no per-band anything. Adaptive is a boolean.
-- **No persistence.** Off at every start, like everything else. No profile files, no %APPDATA%
-  entries, no learned baselines carried across sessions.
+- **No Adaptive persistence.** Adaptive stays off at every start; the mic never reopens on its
+  own. No profile files, no %APPDATA% entries, no learned baselines carried across sessions.
+  (The last-colour selection is persisted separately — see `src/prefs.rs` — and is not part of Adaptive.)
 - **No user EQ, no presets, no band editing.** If 8 fixed bands prove insufficient in real use,
   that is a new decision with demonstrated evidence — not a slider added now.
 - **No resampler, no device chooser.** Each stream takes its device's own default config; the

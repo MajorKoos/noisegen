@@ -5,9 +5,10 @@ ios/android design guidance does not apply).
 
 ## Stack
 
-Rust, edition 2021, a single binary crate (`src/main.rs`, no library target). Four runtime crates,
-and that ceiling is a product rule, not an accident: `tao` (event loop) + `tray-icon`/`muda`
-(native tray + menu) + `cpal` (WASAPI output) + `fundsp` (the noise generators). `ebur128` is a
+Rust, edition 2021, a single binary crate (`src/main.rs`, no library target). Five runtime crates,
+and that ceiling is a product rule, not an accident: `tao` (event loop) + `tray-icon`
+(native tray + menu) + `cpal` (WASAPI output) + `fundsp` (the noise generators) + `windows`
+(the platform/registry crate). `ebur128` is a
 dev-dependency only — it measures the level trims in tests and never ships. Release profile is
 `opt-level = 3`, `lto = "thin"`, `strip`. No webview, no Tauri shell, no windowing toolkit.
 
@@ -52,7 +53,7 @@ will — that is a standing non-goal, and the distinction is load-bearing.
 The repository's own documents are the source of truth and must be read before changing anything:
 `docs/VISION.md` (scope, architecture, the cut list, the open questions) and `docs/DSP.md` (the
 generators, the level-match rule, the tests). `DESIGN.md` records the visual system. The product's
-entire interface is one native menu — `Off`, `White`, `Pink`, `Brown`, `Quit`, `Adaptive` (present only while an input device exists), and `Start Windows` — plus an icon
+entire interface is one native menu — `Off`, `White`, `Pink`, `Brown`, `Quit`, `Adaptive` (present only while an input device exists), and `Start with Windows` — plus an icon
 tooltip that carries state (`NoiseGen — Pink`).
 
 ## Inclusion and Constraints
@@ -66,13 +67,13 @@ tooltip that carries state (`NoiseGen — Pink`).
   the app a Start-menu entry and an uninstaller. The **running app still never opens a window**;
   the installer's one-time wizard is Windows-drawn and is the sole exception to the Zero-Surface
   Rule, which governs the app, not setup.
-- **The four-crate ceiling.** A fifth crate, or any feature that can't be a menu item, is rejected
+- **The five-crate ceiling.** A sixth crate, or any feature that can't be a menu item, is rejected
   by default and needs reality to force it back in.
 - **The menu's item count *is* the roadmap.** That sentence governs all scope decisions.
 - **Licence:** MIT (decided 2026-11-30). The only persisted config is the last-colour selection
   (`HKCU\Software\NoiseGen\Colour`, `src/prefs.rs`) — nothing else, so the settled product id/paths
   question stays open (VISION §10.2). The id/paths question is not blocking while the user is one person and nothing is distributed.
-- **Label copy is fixed:** sentence-case `Off / White / Pink / Brown / Quit / Adaptive / Start Windows`, em-dash in the
+- **Label copy is fixed:** sentence-case `Off / White / Pink / Brown / Quit / Adaptive / Start with Windows`, em-dash in the
   tooltip, no other punctuation, no `None` (settled toward `Off`).
 
 ## Voice & Identity Commitments

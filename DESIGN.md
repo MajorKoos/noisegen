@@ -84,8 +84,8 @@ sound.*
 
 ## Typography
 
-**The app ships no type.** Every glyph in the product — the four menu labels (`Off`, `White`, `Pink`,
-`Brown`, `Quit`) and the status tooltip — is rendered by the OS in its own UI font at its own size,
+**The app ships no type.** Every glyph in the product — the seven menu labels (`Off`, `White`, `Pink`,
+`Brown`, `Quit`, `Adaptive` (present only while an input device exists), and `Start with Windows`) and the status tooltip — is rendered by the OS in its own UI font at its own size,
 weight and metrics. There is no font stack, no scale, no hierarchy to maintain.
 
 The only typographic decisions NoiseGen makes are wording decisions: sentence-style labels, an
@@ -157,9 +157,9 @@ disc appears on a plate, and the only place it is not drawn live.
 
 **Tray Menu** (native, `muda`/`tray-icon`)
 The app's only interactive surface, built once at startup and never rebuilt. `Off` first and always
-enabled, a separator, the three sounds, `Adaptive` (present only while an input device exists), a separator, `Start Windows`, `Quit`. Left click and right click open the same
+enabled, a separator, the three sounds, `Adaptive` (present only while an input device exists), a separator, `Start with Windows`, `Quit`. Left click and right click open the same
 menu.
-**State:** exactly one checkmark among `Off` and the three sounds, and it is always the truth — `Adaptive` and `Start Windows` keep independent checkmarks — selection calls `set_checked` on
+**State:** exactly one checkmark among `Off` and the three sounds, and it is always the truth — `Adaptive` and `Start with Windows` keep independent checkmarks — selection calls `set_checked` on
 two items rather than rebuilding the menu.
 **Constraint:** no item may open a window or a submenu. The menu's item count is the roadmap.
 

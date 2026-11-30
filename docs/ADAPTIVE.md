@@ -65,7 +65,7 @@ no slider, no calibration dialog, no new crate; the only persisted value is the 
 - **No loop buffers / audio assets.** See "Generate, don't store" above.
 - **No device-loss recovery machinery** beyond the two-line fallback above. The rebuild-on-error
   loop stays parked; it returns only if a real day proves it.
-- **No fifth crate, no webview.** If the four-crate ceiling blocks the feature, the feature
+- **No sixth crate, no webview.** If the five-crate ceiling blocks the feature, the feature
   loses.
 
 ## Traps we will not fall into

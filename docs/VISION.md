@@ -35,7 +35,7 @@ Quit
 ```
 
 - **`Off` is the first item, always enabled.** Stopping is the same gesture as starting.
-- **Native checkmarks.** Exactly one checked among `Off` and the three sounds, and it is always the truth — the only status surface we have. `Adaptive` and `Start Windows` carry their own independent checkmarks.
+- **Native checkmarks.** Exactly one checked among `Off` and the three sounds, and it is always the truth — the only status surface we have. `Adaptive` and `Start with Windows` carry their own independent checkmarks.
 - **Menu built once at startup**, never rebuilt; selecting calls `set_checked` on two items.
 - **Tooltip carries the state:** `NoiseGen — Pink`, updated on change; `NoiseGen — no output device` when the device is gone.
 - **No dialogs, ever** (§4).
@@ -103,7 +103,7 @@ Control flows one way (f32 in `AtomicU32`, `Ordering::Relaxed`). The callback ne
 
 | # | Feature | Done when |
 |---|---|---|
-| 1 | Tray menu: `Off` + White/Pink/Brown + `Adaptive` + `Start Windows` + `Quit` | left *and* right click open it < 50 ms; one truthful checkmark per group |
+| 1 | Tray menu: `Off` + White/Pink/Brown + `Adaptive` + `Start with Windows` + `Quit` | left *and* right click open it < 50 ms; one truthful checkmark per group |
 | 2 | Three procedural colours | each from the §3 source, audible |
 | 3 | Fades / crossfade | 1.5 s in, 1.0 s out, 1.0 s crossfade, **zero discontinuity** |
 | 4 | Level match | switching colours changes perceived level **< 1.5 dB** (trims per [DSP.md §5](DSP.md)) |

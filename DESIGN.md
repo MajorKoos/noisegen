@@ -4,12 +4,17 @@ description: A tray icon with three sounds — the app draws almost nothing; Win
 colors:
   signal-blue: "#78B4F0"
   appliance-charcoal: "#1F2023"
+  disc-off: "#8C8C8C"
+  disc-white: "#EBEBEB"
+  disc-pink: "#D18BA8"
+  disc-brown: "#8A6A4F"
 rounded:
   disc: "9999px"
   app-icon: "squircle, r = 22.3% of plate width"
 components:
   tray-icon:
-    backgroundColor: "{colors.signal-blue}"
+    # Tinted per state in src/main.rs `icon()`; this is the Off (neutral grey) value.
+    backgroundColor: "{colors.disc-off}"
     size: "32px"
     rounded: "{rounded.disc}"
   app-icon:
@@ -34,18 +39,23 @@ measured in things deliberately not drawn.
 **Key Characteristics:**
 - The interface is a fade you hear, not a transition you see.
 - Everything with a pixel budget belongs to Windows: menu, tooltip, typeface, radius, density.
-- One color, one shape. The restraint is the design — and where the product must show itself outside
+- One shape, one plate. The restraint is the design — and where the product must show itself outside
   the notification area (the app icon, in Start, on the taskbar, in Explorer), it shows the *same*
-  shape in the *same* color on a neutral plate. A plate is chrome, not a second hue.
+  shape on a neutral plate. A plate is chrome, not a second hue. The tray disc itself is tinted per
+  state (Colors); Signal Sky lives on the app icon.
 
 ## Colors
 
-The app owns exactly one color. Everything else on screen — taskbar, menu surface, text, highlight
+The app owns a small, fixed palette. Everything else on screen — taskbar, menu surface, text, highlight
 blue — is Windows' palette, resolved by the OS in the user's theme, and is not ours to name.
 
-**Signal Sky** (`#78B4F0` · oklch(75.3% 0.107 249.4)): the tray disc. A mid-light sky blue chosen
-to read as *calm and daytime* rather than as a system alert. It is procedural (a flat filled circle
-drawn at 32×32 in `src/main.rs`), never an asset.
+**Signal Sky** (`#78B4F0` · oklch(75.3% 0.107 249.4)): the app-icon disc only. A mid-light sky blue chosen
+to read as *calm and daytime* rather than as a system alert. It is procedural (the disc inside the
+squircle plate, drawn by `build.rs`), never an asset.
+
+**State tints** — the tray disc, set in `icon()` (`src/main.rs`) and re-applied by `refresh_tray()` on every
+change: neutral grey `#8C8C8C` (Off), near-white `#EBEBEB` (White), rose `#D18BA8` (Pink), earth `#8A6A4F` (Brown).
+A flat filled circle drawn at 32×32 in `src/main.rs`, never an asset.
 
 **Appliance Charcoal** (`#1F2023`): the app-icon plate only, never the tray disc. It is a neutral,
 not a hue — chosen so it reads as *chrome* the way a monitor bezel does, so it never competes with
@@ -55,10 +65,9 @@ surfaces (16:1 on white) and then self-suppresses on dark ones (≈1:1, where th
 it instead at 6.5–9.6:1). Also drawn as math in `build.rs`, never committed as a bitmap — see Shapes.
 
 
-**Direction — state tints (decided, not yet implemented).** The disc should carry the selected
-sound by hue: a pale cool tint for White, a rose tint for Pink, an earth tint for Brown, a neutral
-grey for Off. Exact values are **[to be resolved at implementation]** and are constrained rather
-than free — see the Contrast-Before-Hue Rule. They must not be sampled from the colour names:
+**State tints (implemented).** The disc carries the selected sound by hue: a pale cool tint for White, a
+rose tint for Pink, an earth tint for Brown, a neutral grey for Off. They are constrained rather
+than free — see the Contrast-Before-Hue Rule. They are not sampled from the colour names:
 measured against Windows 11 taskbar chrome, literal values lose badly (a `#D8DCE0` "white" disc
 reaches 1.24:1 on the light bar; an `#8A6A4F` brown reaches 3.34:1 on the dark bar).
 
@@ -137,11 +146,12 @@ language (its menu radius, its flyout radius) and is untouched.
 ## Components
 
 **Tray Icon** (flat disc, fully rounded)
-A 32×32 filled circle in `{colors.signal-blue}`, procedural rather than an asset. It is the product's
+A 32×32 filled circle, procedural rather than an asset. It is the product's
 entire visual presence: named and fully operable from inside the Windows 11 overflow flyout, and
 never shown in Alt-Tab.
-**State:** direction is to tint by selected sound, with a neutral grey for Off (see Colors). Today
-the disc is fixed regardless of state.
+**State:** tinted per state — grey `#8C8C8C` when Off, `#EBEBEB` for White, `#D18BA8` for Pink,
+`#8A6A4F` for Brown (see Colors). `refresh_tray()` re-sets the icon on every change, so the disc
+always matches the checkmark.
 **Constraint:** must stay legible at flyout scale — a flat high-contrast fill was chosen over a
 detailed glyph for exactly this reason.
 
@@ -164,13 +174,14 @@ two items rather than rebuilding the menu.
 **Constraint:** no item may open a window or a submenu. The menu's item count is the roadmap.
 
 **Status Tooltip** (native)
-Carries the state in prose: `NoiseGen — Pink`, or `NoiseGen — Off`, or `NoiseGen — no output device`
-when the device is gone. It is the only status surface that can say anything beyond "which is
-checked".
+Carries the state in prose: `NoiseGen — Pink`, or `NoiseGen — Off`, or `NoiseGen — no output device`.
+It is the only status surface that can say anything beyond "which is
+checked". `no output device` is set by `on_device_lost()` after a mid-session device-loss event —
+it is not the startup state, which reads `NoiseGen — Off`.
 
 ## Do's and Don'ts
 
-**Do** keep the disc flat, single-colour and high-contrast — it is drawn at 32px and read at a
+**Do** keep the disc flat and high-contrast — it is drawn at 32px and read at a
 glance inside a flyout.
 
 **Do** treat Windows' chrome as the design system's foundation and stay silent about it.

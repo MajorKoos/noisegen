@@ -14,6 +14,21 @@ colour's per-band gains rise to cover loud bands — masking, like the office-ma
 commercial buildings already ship. When off, NoiseGen is exactly what it is today. No window,
 no slider, no calibration dialog, no new crate; the only persisted value is the last-colour selection (`HKCU\Software\NoiseGen\Colour`, see `src/prefs.rs`).
 
+## Mic gating
+
+The mic opens ONLY while a colour is playing AND Adaptive is checked — `adaptive_should_open` in
+`src/main.rs` is the one rule: `wanted && current.is_some()`. This is the "Off is off" rule:
+Off never has the mic open, whatever the checkmark says.
+
+- The Adaptive checkmark is the user's *intent*, not the mic's state. `sync_checks` renders
+  `adaptive_wanted`, so "checked" never silently means "mic is open".
+- The mic starts only through `sync_adaptive`, which is called on every selection change. When the
+  mic stream fails to open (unplugged, busy, …), the intent is honestly dropped (`adaptive_wanted = false`)
+  and the item unchecks rather than lie about the mic being open.
+- Picking Off drops the mic stream, and a later pick of a colour re-opens it.
+- When the mic dies mid-session (`on_adaptive_lost`), adaptation stops, the sound keeps playing
+  static, and the item unchecks.
+
 ## What we will do
 
 - **One menu item.** `Adaptive`, checkable, next to the colours. Item count is the roadmap;

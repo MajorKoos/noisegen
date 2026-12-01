@@ -1,86 +1,145 @@
 # NoiseGen
 
-A Windows tray app that plays a steady background sound — white, pink, or brown noise — for comfort.
+White, pink and brown noise for the Windows system tray. For the times you’d
+turn on a desk fan just for the sound. Keep the noise steady, or use your
+microphone to adjust it to the room in [Adaptive mode](#adaptive-mode-and-your-microphone).
 
-## What it is and why
+![Three discs on charcoal, from left to right: fine white powder, softly rippled pink sand and broad ridges of brown sand.](docs/noise-colours.jpg)
 
-NoiseGen is a small tray app for a steady, non-jarring background sound — speech, traffic, or tinnitus — the way you'd reach for a fan. The noise is synthesised live; there are no audio assets, the binary is a few MB, and there is no account and no network access. It makes no medical or cognitive claim; it is a comfort tool.
+## Download for Windows
 
-## The menu
+- [Download the installer](https://github.com/MajorKoos/noisegen/releases/latest/download/NoiseGen-Setup.exe) for a Start menu shortcut and an uninstaller.
+- [Download the portable app](https://github.com/MajorKoos/noisegen/releases/latest/download/noisegen.exe) to run NoiseGen directly from the executable.
 
-The menu is the only interface, in this order: `Off`, a separator, `White`, `Pink`, `Brown`, `Adaptive` (present only while an input device exists), a separator, `Start with Windows`, `Quit`. One checkmark among `Off` and the three colours; `Adaptive` and `Start with Windows` carry independent checkmarks.
+Both [v0.1.0 downloads](https://github.com/MajorKoos/noisegen/releases/tag/v0.1.0) are unsigned.
 
-The tooltip carries the state: `NoiseGen — Pink` (any colour), `NoiseGen — Off`, or `NoiseGen — no output device`. The last appears only after a mid-session device-loss event, not at startup: on launch the tooltip shows `NoiseGen — Off` even when no output device is present.
+## Choose a sound
 
-## Install
+Launch NoiseGen and look for the small grey disc near the clock. On Windows 11
+it may be under **Show hidden icons**. Left- or right-click the disc to open the
+menu. The first launch is silent until you pick a colour.
 
-The repo ships a per-user Inno Setup installer (`installer.iss`):
+NoiseGen generates all three sounds live on your PC. There’s no recording to
+loop, and it works offline without an account.
 
-- `PrivilegesRequired=lowest`
-- Installs to `%LOCALAPPDATA%\Programs\NoiseGen`
-- Adds a Start-menu entry
-- The uninstaller removes the Start-with-Windows Run key and the `HKCU\Software\NoiseGen\Colour` value
+| Sound | What you’ll hear |
+| --- | --- |
+| **White** | A bright, even hiss, like radio static. |
+| **Pink** | A softer hiss with less treble, like steady rainfall. |
+| **Brown** | A low rumble with most of the hiss smoothed away. |
 
-Inno Setup's compiler (`ISCC.exe`) is not on `PATH`. Point the build at it explicitly, e.g. `%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`. The installer's one-time wizard is the sole exception to the no-window rule.
+Switch colours to hear them crossfade at a matched loudness. Use the Windows
+volume mixer to set the level. Choose **Off** to fade to silence and leave the
+tray icon handy, or **Quit** to close NoiseGen.
+
+NoiseGen remembers your selection. Quit while Pink is playing and the next
+launch fades in Pink. Choose Off first and the next launch stays quiet.
+Enable **Start with Windows** to launch NoiseGen when you sign in.
+
+## Adaptive mode and your microphone
+
+Choose a colour, then check **Adaptive** in the tray menu. NoiseGen uses your
+microphone as a sound-level meter. It measures the room across eight frequency
+bands, from bass to treble, to establish a baseline. It keeps measuring while
+Adaptive is active so it can adjust the sound as the room changes.
+
+Say you’re playing Pink and a truck rumbles past. As the low frequencies in
+the room get louder, NoiseGen brings up the bass in the pink noise to help
+mask the rumble. When the truck passes, the extra bass gradually fades away.
+
+**When is the mic on?** Adaptive starts unchecked each time you launch NoiseGen.
+The mic opens only when Adaptive is checked and a colour is selected. Uncheck
+Adaptive to keep the sound playing with the mic off. Choosing **Off** also
+closes the mic. If Adaptive is still checked, picking a colour opens it again.
+The menu item only appears if Windows has a default input device at launch.
+
+**What happens to the audio?** NoiseGen calculates the levels on your PC and
+discards the microphone samples as it goes. It never saves or transmits mic
+audio. What you hear through your speakers is the noise NoiseGen generates.
+
+<details>
+<summary>What the tray icon tells you</summary>
+
+The disc changes colour with your selection. Hover over it to read the same
+state in words, such as `NoiseGen — Pink` or `NoiseGen — Off`.
+
+If the output device disappears during playback, the tooltip reads
+`NoiseGen — no output device`. Once an output is available, choose **Off**
+and then a colour to reopen it. If the microphone drops out, Adaptive
+unchecks and the selected colour keeps playing at its usual level.
+
+</details>
 
 ## Build from source
 
-```
+From the repository root on Windows, use the Rust toolchain and Cargo to build
+the portable executable at `target\release\noisegen.exe`.
+
+```powershell
 cargo build --release
-& "<path-to>\ISCC.exe" installer.iss
 ```
 
-(or `ISCC.exe installer.iss` if it is on your `PATH`)
+The build uses the Windows SDK’s `rc.exe` to embed the app icon. Set `RC_EXE`
+to its full path if discovery fails. The executable can build without the
+embedded icon.
 
-The installer is written to `target\NoiseGen-Setup.exe`.
+<details>
+<summary>Build the installer with Inno Setup 6</summary>
 
-## Run / use
+After the release build, compile [installer.iss](installer.iss). If Inno Setup
+is installed for your user, run this in PowerShell. For another installation,
+use its path to `ISCC.exe`.
 
-Launch the app. On first install it plays nothing until you pick a colour; on later launches it resumes the last colour; Adaptive always starts off. On startup the tooltip shows `NoiseGen — Off`; if a colour was restored from the registry, the tooltip and the tray icon's tint then reflect that colour. Left- or right-click the tray icon to open the menu.
-
-Windows 11 may park the icon in the notification-overflow flyout. That is accepted — the icon is named and operable from inside the flyout.
-
-## Development
-
+```powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer.iss
 ```
+
+The result is `target\NoiseGen-Setup.exe`. Setup installs for the current user
+under `%LOCALAPPDATA%\Programs\NoiseGen`. Uninstalling clears the saved colour
+and removes the startup entry if it points to the installed copy.
+
+</details>
+
+<details>
+<summary>Run formatting, lint and tests</summary>
+
+```powershell
 powershell -NoProfile -File check.ps1
 ```
 
-This runs rustfmt, clippy with `-D warnings`, and `cargo test`. It must be green. `cargo test` runs the suite — in-module `#[cfg(test)]` tests and the `tests/ico_layout.rs` integration test (which checks the generated `.ico`'s byte layout). Two one-off DSP trim-derivation tests are `#[ignore]`d; run them manually with `--include-ignored --nocapture` when re-deriving the trims.
+[check.ps1](check.ps1) runs rustfmt, Clippy with warnings treated as errors,
+and the test suite, including the generated icon’s byte layout. To rederive
+the DSP level trims, include the two normally ignored tests with
+`cargo test -- --include-ignored --nocapture`.
 
-## Release
+</details>
 
-The public repo publishes v0.1.0 with two release assets: `noisegen.exe` (portable) and `NoiseGen-Setup.exe` (installer). The installer built in this repository is written to the gitignored `target\` directory, so the release assets — not a local build — are the distribution. Neither asset is code-signed.
+<details>
+<summary>Tune fades, buffering and Adaptive with environment variables</summary>
 
-## Build prerequisites
+NoiseGen reads these settings at launch. An invalid or out-of-range value
+uses the compiled default. The accepted ranges are in [settings.rs](src/settings.rs).
 
-- Rust (cargo)
-- The Windows SDK's `rc.exe` (or set the `RC_EXE` environment override — `build.rs` supports it) to compile the icon resource; without it the build still succeeds but the app is built without the app icon
-- Inno Setup 6 (`ISCC.exe`) for the installer
+| Variable | Default | Controls |
+| --- | ---: | --- |
+| `NOISEGEN_FADE_IN_MS` | 1500 | Fade from silence, in milliseconds |
+| `NOISEGEN_FADE_OUT_MS` | 1000 | Fade to silence when choosing Off, in milliseconds |
+| `NOISEGEN_CROSSFADE_MS` | 1000 | Crossfade between colours, in milliseconds |
+| `NOISEGEN_QUIT_MS` | 600 | Fade before exit, in milliseconds |
+| `NOISEGEN_RING_FRAMES` | 4096 | Output buffer in frames. Use 0 for the device default. |
+| `NOISEGEN_CALIBRATION_SECS` | 1.2 | Seconds to measure the room’s baseline |
+| `NOISEGEN_ATTACK_SECS` | 0.84 | Response time constant as the room gets louder, in seconds |
+| `NOISEGEN_RELEASE_SECS` | 16.4 | Return time constant as the room quiets down, in seconds |
+| `NOISEGEN_GATE_DB` | 14.0 | Decibels above baseline before a frequency band responds |
+| `NOISEGEN_MAX_BOOST_DB` | 6.0 | Maximum boost per frequency band, in decibels |
 
-## Environment overrides
+</details>
 
-Every knob in `src/settings.rs` has a `NOISEGEN_*` environment variable override. Defaults shown; values are validated at startup and out-of-range values fall back to the default.
+## Further reading
 
-- `NOISEGEN_CALIBRATION_SECS` — seconds of listening before any band may move (default 1.2)
-- `NOISEGEN_ATTACK_SECS` — time constant chasing a louder room (default 0.84)
-- `NOISEGEN_RELEASE_SECS` — time constant relaxing back toward the floor (default 16.4)
-- `NOISEGEN_MAX_BOOST_DB` — ceiling on any band's excess over its floor (default 6.0)
-- `NOISEGEN_GATE_DB` — how far above the floor a band must be before the law reacts (default 14.0)
-- `NOISEGEN_FADE_IN_MS` — fade-in length in ms (default 1500)
-- `NOISEGEN_FADE_OUT_MS` — fade-out length in ms (default 1000)
-- `NOISEGEN_CROSSFADE_MS` — colour-switch crossfade length in ms (default 1000)
-- `NOISEGEN_QUIT_MS` — silence given the fade to land before exit in ms (default 600)
-- `NOISEGEN_RING_FRAMES` — requested output ring depth in frames; 0 asks the host for its default (default 4096)
+- [How the three sounds are generated and level-matched](docs/DSP.md)
+- [How Adaptive uses the microphone](docs/ADAPTIVE.md)
+- [Architecture and scope](docs/VISION.md)
+- [Product intent](PRODUCT.md) and [tray icon design](DESIGN.md)
 
-## Docs
-
-- `PRODUCT.md` — intent, constraints
-- `DESIGN.md` — visual system
-- `docs/VISION.md` — scope, architecture, cut list, open questions
-- `docs/DSP.md` — generators, level-match, tests
-- `docs/ADAPTIVE.md` — adaptive masking
-
-## Licence
-
-MIT — see `LICENSE`. Copyright (c) 2026 MajorKoos.
+[MIT licence](LICENSE) © 2026 MajorKoos.
